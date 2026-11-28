@@ -420,3 +420,57 @@ func TestHandleLBPageButton_VirtueStatsPaginationUnder25Rows(t *testing.T) {
 		t.Fatalf("expected HandleLBPageButton with out-of-range page to clamp and update")
 	}
 }
+
+func TestGetLeaderboardRows_VirtueStatsSortedByDelivered(t *testing.T) {
+	guildID := "test_guild_virtue_sort_dlvrd"
+	snapDate := "2026-11-28"
+
+	players := []struct {
+		id      string
+		name    string
+		te      float64
+		details string
+	}{
+		{"virtue_sort_u1", "HighTE_LowDlvrd", 197, "cte:325 pending:9 eggs:2.08e+19 lr:1e+15"},
+		{"virtue_sort_u2", "MidTE_HighDlvrd", 196, "cte:324 pending:19 eggs:2.38e+19 lr:5e+15"},
+		{"virtue_sort_u3", "LowTE_TopDlvrd", 190, "cte:310 pending:25 eggs:2.50e+19 lr:6e+15"},
+	}
+
+	for _, p := range players {
+		uid := p.id
+		t.Cleanup(func() {
+			_ = farmerstate.DeleteLeaderboardStatsForPlayer(uid, LBVirtueStats)
+			_ = farmerstate.DeleteAllLeaderboardOptInsForUserInGuild(guildID, uid)
+		})
+		AddPlayerOptInTypes(guildID, uid, []string{LBVirtueStats})
+		SaveLBEntry(LBEntry{
+			LBType:   LBVirtueStats,
+			Player:   uid,
+			GameName: p.name,
+			SnapDate: snapDate,
+			Value:    p.te,
+			Details:  p.details,
+		})
+	}
+
+	rows := GetLeaderboardRows(LBVirtueStats, snapDate, guildID)
+	if len(rows) != 3 {
+		t.Fatalf("expected 3 rows, got %d", len(rows))
+	}
+	wantOrder := []string{"LowTE_TopDlvrd", "MidTE_HighDlvrd", "HighTE_LowDlvrd"}
+	for i, want := range wantOrder {
+		if rows[i].GameName != want {
+			t.Errorf("row[%d] = %q, want %q (sorted by Dlvrd DESC)", i, rows[i].GameName, want)
+		}
+	}
+
+	// Verify ties in renderTable are based on Dlvrd, not TE.
+	def, _ := LBDefByKey(LBVirtueStats)
+	_, rowLines, _ := renderTable(def, []LBEntry{
+		{LBType: LBVirtueStats, Player: "a", GameName: "SameTE_MoreDlvrd", Value: 197, Details: "cte:325 pending:19 eggs:2.46e+19 lr:5e+15"},
+		{LBType: LBVirtueStats, Player: "b", GameName: "SameTE_LessDlvrd", Value: 197, Details: "cte:325 pending:9 eggs:2.08e+19 lr:1e+15"},
+	}, map[string]float64{}, 0)
+	if !strings.Contains(rowLines[0], "#1") || !strings.Contains(rowLines[1], "#2") {
+		t.Errorf("expected distinct ranks #1 and #2 when TE matches but Dlvrd differs, got:\n%s%s", rowLines[0], rowLines[1])
+	}
+}

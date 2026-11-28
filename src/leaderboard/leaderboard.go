@@ -912,6 +912,18 @@ func GetPriorStatForPlayer(lbType, playerID string) *LBEntry {
 	return e
 }
 
+// parseVirtueStatsDelivered extracts the delivered virtue eggs value ("eggs:<val>")
+// from a virtue_stats Details string.
+func parseVirtueStatsDelivered(details string) float64 {
+	if idx := strings.Index(details, "eggs:"); idx != -1 {
+		var eggs float64
+		if _, err := fmt.Sscanf(details[idx:], "eggs:%f", &eggs); err == nil {
+			return eggs
+		}
+	}
+	return 0
+}
+
 // GetLeaderboardRows returns all rows for a lb_type on a given snap_date for a guild, ranked by value.
 func GetLeaderboardRows(lbType, snapDate, guildID string) []LBEntry {
 	rows, err := farmerstate.GetLeaderboardForSnapDate(lbType, guildID, snapDate)
@@ -934,9 +946,20 @@ func GetLeaderboardRows(lbType, snapDate, guildID string) []LBEntry {
 		out = append(out, e)
 	}
 
-	// Sort based on definition (DB usually returns DESC, but we might want ASC).
-	def, ok := LBDefByKey(lbType)
-	if ok && !def.HigherIsBetter {
+	// Sort based on definition (DB usually returns DESC, but we might want ASC or a custom key).
+	if lbType == LBVirtueStats {
+		sort.SliceStable(out, func(i, j int) bool {
+			di := parseVirtueStatsDelivered(out[i].Details)
+			dj := parseVirtueStatsDelivered(out[j].Details)
+			if di != dj {
+				return di > dj
+			}
+			if out[i].Value != out[j].Value {
+				return out[i].Value > out[j].Value
+			}
+			return out[i].GameName < out[j].GameName
+		})
+	} else if def, ok := LBDefByKey(lbType); ok && !def.HigherIsBetter {
 		sort.Slice(out, func(i, j int) bool {
 			return out[i].Value < out[j].Value
 		})
