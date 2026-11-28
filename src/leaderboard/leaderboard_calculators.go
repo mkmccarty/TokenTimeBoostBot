@@ -2,6 +2,7 @@ package leaderboard
 
 import (
 	"fmt"
+	"math"
 
 	"github.com/mkmccarty/TokenTimeBoostBot/src/ei"
 )
@@ -179,13 +180,17 @@ func RunCalculators(
 			totalEggs += delivered
 			totalTEAtLevel += int(ei.CountTruthEggTiersPassed(delivered))
 		}
+		virtueEggsDetails := fmt.Sprintf("te:%d", totalTEAtLevel)
+		if layRate, onVirtue := calculateVirtueLayRate(backup); onVirtue {
+			virtueEggsDetails = fmt.Sprintf("te:%d lr:%g", totalTEAtLevel, layRate)
+		}
 		emit(LBEntry{
 			LBType:   LBVirtueEggsSum,
 			Player:   userID,
 			GameName: gameName,
 			SnapDate: snapDate,
 			Value:    totalEggs,
-			Details:  fmt.Sprintf("te:%d", totalTEAtLevel),
+			Details:  virtueEggsDetails,
 		})
 	}
 
@@ -462,4 +467,36 @@ func RunCalculators(
 	*/
 
 	return entries
+}
+
+// calculateVirtueLayRate returns the player's current effective virtue egg
+// delivery rate (eggs/hr) and true if their home farm is currently on a virtue
+// egg. If the player is not on a virtue farm, it returns 0, false.
+func calculateVirtueLayRate(backup *ei.Backup) (float64, bool) {
+	if backup == nil || len(backup.GetFarms()) == 0 {
+		return 0, false
+	}
+	farm := backup.GetFarms()[0]
+	if farm == nil {
+		return 0, false
+	}
+	eggType := farm.GetEggType()
+	if eggType < ei.Egg_CURIOSITY || eggType > ei.Egg_KINDNESS {
+		return 0, false
+	}
+
+	colBuffs := ei.GetColleggtibleBuffs(backup.GetContracts())
+	artifactBuffs := ei.GetArtifactBuffs(ei.GetActiveVirtueArtifacts(backup))
+
+	shippingRate := ei.GetShippingRateFromBackup(farm, backup.GetGame()) * artifactBuffs.SR * colBuffs.SR
+	eggLayingRate, _, _ := ei.GetEggLayingRateFromBackup(farm, backup.GetGame(), colBuffs.Hab)
+	eggLayingRate *= artifactBuffs.ELR * colBuffs.ELR
+
+	fuelRate := 0.0
+	if virtue := backup.GetVirtue(); virtue != nil && virtue.GetAfx() != nil && virtue.GetAfx().GetTankFillingEnabled() {
+		fuelRate = eggLayingRate * virtue.GetAfx().GetFlowPercentageArtifacts()
+	}
+
+	netLayRate := math.Max(0, eggLayingRate-fuelRate)
+	return math.Min(shippingRate, netLayRate), true
 }

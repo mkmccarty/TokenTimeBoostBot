@@ -197,3 +197,56 @@ func TestRunCalculators_VirtueLeaderboardsRequireAtLeastOneShift(t *testing.T) {
 		}
 	})
 }
+
+func TestRunCalculators_VirtueEggsSumLayRate(t *testing.T) {
+	t.Run("on virtue farm includes lay rate in details", func(t *testing.T) {
+		maker := ei.NewBackupMaker("EI1234567890123456", "OnVirtueFarmer")
+		backup := maker.GetBackup()
+		// NewBackupMaker initializes home farm to Egg_CURIOSITY; populate habs and vehicles.
+		backup.Farms[0].Habs = []uint32{18, 18, 18, 18}
+		backup.Farms[0].HabPopulation = []uint64{1000000, 1000000, 1000000, 1000000}
+		backup.Farms[0].Vehicles = []uint32{11, 11, 11, 11}
+		backup.Farms[0].TrainLength = []uint32{5, 5, 5, 5}
+		shifts := uint32(5)
+		backup.Virtue = &ei.Backup_Virtue{
+			ShiftCount:    &shifts,
+			EovEarned:     []uint32{1, 0, 0, 0, 0},
+			EggsDelivered: []float64{1e12, 0, 0, 0, 0},
+		}
+
+		entries := RunCalculators("test-user-on-virtue", backup, nil, []string{LBVirtueEggsSum}, "2026-11-28", 0)
+		if len(entries) != 1 {
+			t.Fatalf("expected 1 entry, got %d", len(entries))
+		}
+		lr, ok := parseLayRateFromDetails(entries[0].Details)
+		if !ok {
+			t.Fatalf("expected lay rate in details for player on virtue farm, got %q", entries[0].Details)
+		}
+		if lr <= 0 {
+			t.Errorf("expected positive lay rate for player on virtue farm, got %f", lr)
+		}
+		if te := parseTEFromDetails(entries[0].Details); te <= 0 {
+			t.Errorf("expected positive TE parsed from details %q, got %d", entries[0].Details, te)
+		}
+	})
+
+	t.Run("off virtue farm omits lay rate from details", func(t *testing.T) {
+		maker := ei.NewBackupMaker("EI1234567890123456", "OffVirtueFarmer")
+		backup := maker.GetBackup()
+		backup.Farms[0].EggType = ei.Egg_UNIVERSE.Enum()
+		shifts := uint32(5)
+		backup.Virtue = &ei.Backup_Virtue{
+			ShiftCount:    &shifts,
+			EovEarned:     []uint32{1, 0, 0, 0, 0},
+			EggsDelivered: []float64{1e12, 0, 0, 0, 0},
+		}
+
+		entries := RunCalculators("test-user-off-virtue", backup, nil, []string{LBVirtueEggsSum}, "2026-11-28", 0)
+		if len(entries) != 1 {
+			t.Fatalf("expected 1 entry, got %d", len(entries))
+		}
+		if _, ok := parseLayRateFromDetails(entries[0].Details); ok {
+			t.Fatalf("did not expect lay rate in details when off virtue farm, got %q", entries[0].Details)
+		}
+	})
+}

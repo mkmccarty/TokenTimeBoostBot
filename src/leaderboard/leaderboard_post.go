@@ -535,6 +535,18 @@ func parseTEFromDetails(details string) int {
 	return 0
 }
 
+func parseLayRateFromDetails(details string) (float64, bool) {
+	idx := strings.Index(details, "lr:")
+	if idx == -1 {
+		return 0, false
+	}
+	var lr float64
+	if _, err := fmt.Sscanf(details[idx:], "lr:%f", &lr); err == nil {
+		return lr, true
+	}
+	return 0, false
+}
+
 func isVirtueLeaderboard(lbType string) bool {
 	switch lbType {
 	case LBTETotal, LBCTETotal, LBVirtueShifts, LBTEPerShift, LBVirtueEggsSum,
@@ -981,7 +993,9 @@ func renderTable(def LBDef, rows []LBEntry, prevMap map[string]float64, rankOffs
 	isEB := def.Key == LBEarningsBonus || def.Key == LBFutureEarningsBonus
 	hasCTEComparisonColumn := def.Key == LBCTETotal
 	hasTEColumn := def.Key == LBEggsCuriosity || def.Key == LBEggsIntegrity || def.Key == LBEggsHumility || def.Key == LBEggsResilience || def.Key == LBEggsKindness || def.Key == LBVirtueEggsSum
+	hasLayRateColumn := def.Key == LBVirtueEggsSum
 	teWidth := runewidth.StringWidth("TE")
+	layRateWidth := runewidth.StringWidth("Lay Rate")
 	actualCTEWidth := runewidth.StringWidth("CTE")
 	soulMirrorCommonWidth := runewidth.StringWidth("C")
 	soulMirrorEpicWidth := runewidth.StringWidth("E")
@@ -1013,6 +1027,7 @@ func renderTable(def LBDef, rows []LBEntry, prevMap map[string]float64, rankOffs
 		displayValStr             string
 		dressedValStr             string
 		teStr                     string
+		layRateStr                string
 		actualCTEStr              string
 		soulMirrorCommonStr       string
 		soulMirrorEpicStr         string
@@ -1128,6 +1143,18 @@ func renderTable(def LBDef, rows []LBEntry, prevMap map[string]float64, rankOffs
 			}
 		}
 
+		layRateStr := ""
+		if hasLayRateColumn {
+			if lr, ok := parseLayRateFromDetails(r.Details); ok {
+				layRateStr = ei.FormatEIValue(lr, map[string]any{"decimals": 2, "trim": true}) + "/hr"
+			} else {
+				layRateStr = "-"
+			}
+			if w := runewidth.StringWidth(layRateStr); w > layRateWidth {
+				layRateWidth = w
+			}
+		}
+
 		actualCTEStr := ""
 		if hasCTEComparisonColumn {
 			actualCTEStr = parseActualCTEFromDetails(r.Details)
@@ -1197,6 +1224,7 @@ func renderTable(def LBDef, rows []LBEntry, prevMap map[string]float64, rankOffs
 			displayValStr:             displayValStr,
 			dressedValStr:             dressedValStr,
 			teStr:                     teStr,
+			layRateStr:                layRateStr,
 			actualCTEStr:              actualCTEStr,
 			soulMirrorCommonStr:       soulMirrorCommonStr,
 			soulMirrorEpicStr:         soulMirrorEpicStr,
@@ -1234,12 +1262,16 @@ func renderTable(def LBDef, rows []LBEntry, prevMap map[string]float64, rankOffs
 		}, "|")
 		colHeader = fmt.Sprintf("```\n%s\n%s\n", headerLine, strings.Repeat("-", runewidth.StringWidth(headerLine)))
 	} else if hasTEColumn {
-		headerLine := strings.Join([]string{
+		cols := []string{
 			padField(rankHeader, rankWidth, bottools.StringAlignLeft),
 			padField("Name", maxNameWidth, bottools.StringAlignLeft),
 			padField(shortDisplayName, maxValOnlyWidth, bottools.StringAlignRight),
 			padField("TE", teWidth, bottools.StringAlignRight),
-		}, "|")
+		}
+		if hasLayRateColumn {
+			cols = append(cols, padField("Lay Rate", layRateWidth, bottools.StringAlignRight))
+		}
+		headerLine := strings.Join(cols, "|")
 		colHeader = fmt.Sprintf("```\n%s\n%s\n", headerLine, strings.Repeat("-", runewidth.StringWidth(headerLine)))
 	} else if def.Key == LBSoulMirrors {
 		headerLine := strings.Join([]string{
@@ -1314,12 +1346,16 @@ func renderTable(def LBDef, rows []LBEntry, prevMap map[string]float64, rankOffs
 		}
 
 		if hasTEColumn {
-			rowLines = append(rowLines, fmt.Sprintf("%s%s\n", strings.Join([]string{
+			cols := []string{
 				padField(info.rankStr, rankWidth, bottools.StringAlignLeft),
 				padField(info.nameStr, maxNameWidth, bottools.StringAlignLeft),
 				padField(info.displayValStr, maxValOnlyWidth, bottools.StringAlignRight),
 				padField(info.teStr, teWidth, bottools.StringAlignRight),
-			}, "|"), detail))
+			}
+			if hasLayRateColumn {
+				cols = append(cols, padField(info.layRateStr, layRateWidth, bottools.StringAlignRight))
+			}
+			rowLines = append(rowLines, fmt.Sprintf("%s%s\n", strings.Join(cols, "|"), detail))
 			continue
 		}
 
