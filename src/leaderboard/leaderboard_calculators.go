@@ -479,8 +479,9 @@ func RunCalculators(
 }
 
 // calculateVirtueLayRate returns the player's current effective virtue egg
-// delivery rate (eggs/hr) and true if their home farm is currently on a virtue
-// egg. If the player is not on a virtue farm, it returns 0, false.
+// delivery rate (eggs/hr), ignoring fuel tank flow, and true if their home
+// farm is currently on a virtue egg. If the player is not on a virtue farm,
+// it returns 0, false.
 func calculateVirtueLayRate(backup *ei.Backup) (float64, bool) {
 	if backup == nil || len(backup.GetFarms()) == 0 {
 		return 0, false
@@ -501,11 +502,5 @@ func calculateVirtueLayRate(backup *ei.Backup) (float64, bool) {
 	eggLayingRate, _, _ := ei.GetEggLayingRateFromBackup(farm, backup.GetGame(), colBuffs.Hab)
 	eggLayingRate *= artifactBuffs.ELR * colBuffs.ELR
 
-	fuelRate := 0.0
-	if virtue := backup.GetVirtue(); virtue != nil && virtue.GetAfx() != nil && virtue.GetAfx().GetTankFillingEnabled() {
-		fuelRate = eggLayingRate * virtue.GetAfx().GetFlowPercentageArtifacts()
-	}
-
-	netLayRate := math.Max(0, eggLayingRate-fuelRate)
-	return math.Min(shippingRate, netLayRate), true
+	return math.Min(shippingRate, eggLayingRate), true
 }
