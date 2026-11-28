@@ -262,6 +262,38 @@ func TestRunCalculators_VirtueStats(t *testing.T) {
 		}
 	})
 
+	t.Run("on virtue farm ignores fuel tank filling when calculating lay rate", func(t *testing.T) {
+		maker := ei.NewBackupMaker("EI1234567890123456", "FuelingVirtueFarmer")
+		backup := maker.GetBackup()
+		backup.Farms[0].Habs = []uint32{18, 18, 18, 18}
+		backup.Farms[0].HabPopulation = []uint64{1000000, 1000000, 1000000, 1000000}
+		backup.Farms[0].Vehicles = []uint32{11, 11, 11, 11}
+		backup.Farms[0].TrainLength = []uint32{5, 5, 5, 5}
+		shifts := uint32(5)
+		tankFilling := true
+		flowPct := 1.0
+		backup.Virtue = &ei.Backup_Virtue{
+			ShiftCount:    &shifts,
+			EovEarned:     []uint32{1, 0, 0, 0, 0},
+			EggsDelivered: []float64{1e12, 0, 0, 0, 0},
+			Afx: &ei.Backup_Artifacts{
+				TankFillingEnabled:      &tankFilling,
+				FlowPercentageArtifacts: &flowPct,
+			},
+		}
+
+		lrWithFueling, onVirtue := calculateVirtueLayRate(backup)
+		if !onVirtue || lrWithFueling <= 0 {
+			t.Fatalf("expected positive lay rate while fueling at 100%%, got lr=%g onVirtue=%v", lrWithFueling, onVirtue)
+		}
+
+		backup.Virtue.Afx.TankFillingEnabled = nil
+		lrWithoutFueling, _ := calculateVirtueLayRate(backup)
+		if lrWithFueling != lrWithoutFueling {
+			t.Errorf("expected lay rate to ignore fueling: withFueling=%g, withoutFueling=%g", lrWithFueling, lrWithoutFueling)
+		}
+	})
+
 	t.Run("virtue_stats is a member of group_virtue_eggs", func(t *testing.T) {
 		members := ExpandConfigKey("group_virtue_eggs")
 		found := false

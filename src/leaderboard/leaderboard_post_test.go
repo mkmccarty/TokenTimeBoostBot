@@ -1,10 +1,14 @@
 package leaderboard
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
+	"github.com/mkmccarty/TokenTimeBoostBot/src/dc"
+	"github.com/mkmccarty/TokenTimeBoostBot/src/dc/dctest"
 	"github.com/mkmccarty/TokenTimeBoostBot/src/farmerstate"
+	"github.com/mkmccarty/TokenTimeBoostBot/src/guildstate"
 )
 
 func TestRenderTable_AllLeaderboards(t *testing.T) {
@@ -340,5 +344,79 @@ func TestRenderTable_VirtueStatsColumns(t *testing.T) {
 	sumHeader, _, _ := renderTable(sumDef, []LBEntry{{LBType: LBVirtueEggsSum, Player: "p1", GameName: "OnVirtue", Value: 2e18, Details: "te:321"}}, map[string]float64{}, 0)
 	if strings.Contains(sumHeader, "Lay") {
 		t.Fatalf("did not expect lay rate column on %s, got %q", LBVirtueEggsSum, sumHeader)
+	}
+}
+
+func TestHandleLBPageButton_VirtueStatsPaginationUnder25Rows(t *testing.T) {
+	guildID := "100000000000000099"
+	channelID := "200000000000000099"
+	snapDate := "2026-11-28"
+	indexMsgID := "300000000000000099"
+	guildstate.SetGuildSettingString(guildID, channelIndexSettingKey(channelID), indexMsgID)
+	t.Cleanup(func() {
+		_ = guildstate.DeleteGuildState(guildID)
+	})
+	indexURL := channelIndexURL(guildID, channelID, indexMsgID)
+
+	// 23 rows with multi-byte UTF-8 names exceed discordMessageCharLimit even though 23 < 25.
+	const numPlayers = 23
+	for i := 0; i < numPlayers; i++ {
+		uid := fmt.Sprintf("test_virtue_page_user_%02d", i)
+		t.Cleanup(func() {
+			_ = farmerstate.DeleteLeaderboardStatsForPlayer(uid, LBVirtueStats)
+			_ = farmerstate.DeleteAllLeaderboardOptInsForUserInGuild(guildID, uid)
+		})
+		AddPlayerOptInTypes(guildID, uid, []string{LBVirtueStats})
+		SaveLBEntry(LBEntry{
+			LBType:   LBVirtueStats,
+			Player:   uid,
+			GameName: fmt.Sprintf("P%02d👽👽👽👽👽👽", i),
+			SnapDate: snapDate,
+			Value:    float64(200 - i),
+			Details:  fmt.Sprintf("cte:%f pending:%d eggs:%g lr:%g", 320.5-float64(i), 10+i, 2.385e19-float64(i)*1e17, 5.765e15-float64(i)*1e14),
+		})
+	}
+
+	def, ok := LBDefByKey(LBVirtueStats)
+	if !ok {
+		t.Fatalf("expected leaderboard definition for %s", LBVirtueStats)
+	}
+	guildRows, prevMap := getGuildRows(LBVirtueStats, snapDate, guildID)
+	if len(guildRows) != numPlayers {
+		t.Fatalf("expected %d guild rows, got %d", numPlayers, len(guildRows))
+	}
+
+	pages := buildPaginatedPages(def, guildRows, snapDate, prevMap, indexURL)
+	if len(pages) < 2 {
+		t.Fatalf("expected wide 23-row virtue_stats table to span >= 2 pages, got %d", len(pages))
+	}
+	// Verify every player appears on some page (no rows dropped between page 0 and page 1).
+	joined := strings.Join(pages, "\n")
+	for i := 0; i < numPlayers; i++ {
+		name := fmt.Sprintf("P%02d", i)
+		if !strings.Contains(joined, name) {
+			t.Errorf("expected %q to appear in paginated pages", name)
+		}
+	}
+
+	// Clicking Next (page 1) must not panic with slice bounds [25:23] and must show the last player.
+	ev := dctest.ComponentButtonEventFull(guildID, channelID, "400000000000000099", "500000000000000099", fmt.Sprintf("lb_p#%s#%s#1", LBVirtueStats, snapDate))
+	HandleLBPageButton(ev)
+	if ev.LastResponse == nil || len(ev.LastResponse.Components) < 2 {
+		t.Fatalf("expected HandleLBPageButton to update message with text and action row, got %+v", ev.LastResponse)
+	}
+	td, ok := ev.LastResponse.Components[0].(dc.TextDisplay)
+	if !ok {
+		t.Fatalf("expected first component to be dc.TextDisplay, got %T", ev.LastResponse.Components[0])
+	}
+	if !strings.Contains(td.Content, "P22") {
+		t.Errorf("expected page 1 to include last player P22, got:\n%s", td.Content)
+	}
+
+	// Out-of-range page number should clamp safely to the last page without panicking.
+	evOOB := dctest.ComponentButtonEventFull(guildID, channelID, "400000000000000099", "500000000000000099", fmt.Sprintf("lb_p#%s#%s#99", LBVirtueStats, snapDate))
+	HandleLBPageButton(evOOB)
+	if evOOB.LastResponse == nil {
+		t.Fatalf("expected HandleLBPageButton with out-of-range page to clamp and update")
 	}
 }
