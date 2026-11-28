@@ -342,3 +342,112 @@ func TestPostLeaderboards_NewActionPostsSeparator(t *testing.T) {
 		}
 	}
 }
+
+func TestPostLeaderboards_UpdateUsesMessagePoolAndKeepsIndexLast(t *testing.T) {
+	origDelay := rateLimitDelay
+	rateLimitDelay = 0
+	t.Cleanup(func() { rateLimitDelay = origDelay })
+
+	guildID := "test_guild_pool_update"
+	chID := "test_chan_pool_update"
+	userID := "test_user_pool_update"
+	snapDate := "2026-11-28"
+
+	t.Cleanup(func() {
+		_ = DeleteGuildLBConfig(guildID, LBDrones)
+		_ = DeleteGuildLBConfig(guildID, LBEliteDrones)
+		_ = DeleteGuildLBConfig(guildID, LBPrestiges)
+		_ = guildstate.DeleteGuildState(guildID)
+		_ = farmerstate.DeleteLeaderboardStatsForPlayer(userID, LBDrones)
+		_ = farmerstate.DeleteLeaderboardStatsForPlayer(userID, LBEliteDrones)
+		_ = farmerstate.DeleteLeaderboardStatsForPlayer(userID, LBPrestiges)
+		_ = farmerstate.DeleteAllLeaderboardOptInsForUserInGuild(guildID, userID)
+	})
+
+	_ = guildstate.DeleteGuildState(guildID)
+	AddPlayerOptInTypes(guildID, userID, []string{LBDrones, LBEliteDrones, LBPrestiges})
+	SaveLBEntry(LBEntry{LBType: LBDrones, Player: userID, GameName: "TestFarmer", SnapDate: snapDate, Value: 100})
+	SaveLBEntry(LBEntry{LBType: LBEliteDrones, Player: userID, GameName: "TestFarmer", SnapDate: snapDate, Value: 50})
+	SaveLBEntry(LBEntry{LBType: LBPrestiges, Player: userID, GameName: "TestFarmer", SnapDate: snapDate, Value: 25})
+
+	// Initial state: 2 LBs (1001, 1002) and Index (1003), plus a newly added 3rd LB with no message ID yet.
+	if err := UpsertGuildLBConfig(LBConfig{LBType: LBDrones, GuildID: guildID, ChannelID: chID, MessageIDs: []string{"1001"}}); err != nil {
+		t.Fatalf("UpsertGuildLBConfig drones: %v", err)
+	}
+	if err := UpsertGuildLBConfig(LBConfig{LBType: LBEliteDrones, GuildID: guildID, ChannelID: chID, MessageIDs: []string{"1002"}}); err != nil {
+		t.Fatalf("UpsertGuildLBConfig elite_drones: %v", err)
+	}
+	if err := UpsertGuildLBConfig(LBConfig{LBType: LBPrestiges, GuildID: guildID, ChannelID: chID}); err != nil {
+		t.Fatalf("UpsertGuildLBConfig prestiges: %v", err)
+	}
+	guildstate.SetGuildSettingString(guildID, channelIndexSettingKey(chID), "1003")
+
+	client := dctest.New().WithGuild(guildID, "Test Guild").WithMember(guildID, userID, "TestFarmer", 0)
+	client.NextMessageID = "1004"
+
+	PostLeaderboards(client, snapDate, guildID, "", "update", nil)
+
+	// Pool [1001, 1002, 1003] should be consumed in order by the 3 LBs,
+	// and the index should be posted as the new message at the bottom ("1004-1").
+	dronesCfg, _ := GetGuildLBConfig(guildID, LBDrones)
+	eliteCfg, _ := GetGuildLBConfig(guildID, LBEliteDrones)
+	prestigesCfg, _ := GetGuildLBConfig(guildID, LBPrestiges)
+	gotIndexID := guildstate.GetGuildSettingString(guildID, channelIndexSettingKey(chID))
+
+	assigned := []string{
+		dronesCfg.MessageIDs[0],
+		eliteCfg.MessageIDs[0],
+		prestigesCfg.MessageIDs[0],
+	}
+	wantPool := map[string]bool{"1001": true, "1002": true, "1003": true}
+	for _, id := range assigned {
+		if !wantPool[id] {
+			t.Fatalf("expected LB to reuse pooled message ID from {1001,1002,1003}, got %v", assigned)
+		}
+		delete(wantPool, id)
+	}
+	if len(wantPool) != 0 {
+		t.Fatalf("expected all pooled IDs {1001,1002,1003} to be reused by LBs, unused: %v", wantPool)
+	}
+	if !strings.HasPrefix(gotIndexID, "1004-") {
+		t.Fatalf("expected new index message at bottom with prefix %q, got %q", "1004-", gotIndexID)
+	}
+	if len(client.SentMessages) < 1 || len(client.SentMessages[0].Components) == 0 {
+		t.Fatalf("expected index to be sent as new message at the bottom, got %+v", client.SentMessages)
+	}
+	if td, ok := client.SentMessages[0].Components[0].(dc.TextDisplay); !ok || !strings.Contains(td.Content, "Leaderboard Index") {
+		t.Fatalf("expected first sent message to be the channel index, got %+v", client.SentMessages[0])
+	}
+	if len(client.CallsTo("DeleteMessage")) != 0 {
+		t.Fatalf("expected no messages deleted when growing pool, got %d", len(client.CallsTo("DeleteMessage")))
+	}
+
+	// Now shrink: remove Prestiges config and update again.
+	// Remaining pool: the 2 LB IDs + index ("1004-1" -> non-numeric, so insertion order: LB1, LB2, 1004-1).
+	// Wait: let's set numeric snowflake IDs so we also verify snowflake ordering & orphan deletion!
+	_ = DeleteGuildLBConfig(guildID, LBPrestiges)
+	_ = UpsertGuildLBConfig(LBConfig{LBType: LBDrones, GuildID: guildID, ChannelID: chID, MessageIDs: []string{"2001"}})
+	_ = UpsertGuildLBConfig(LBConfig{LBType: LBEliteDrones, GuildID: guildID, ChannelID: chID, MessageIDs: []string{"2003", "2004"}})
+	guildstate.SetGuildSettingString(guildID, channelIndexSettingKey(chID), "2002")
+
+	shrinkClient := dctest.New().WithGuild(guildID, "Test Guild").WithMember(guildID, userID, "TestFarmer", 0)
+	PostLeaderboards(shrinkClient, snapDate, guildID, "", "update", nil)
+
+	// Numeric pool sorted ascending: [2001, 2002, 2003, 2004].
+	// 2 LBs take 2001 and 2002; Index takes 2003; leftover 2004 is deleted!
+	dronesCfg, _ = GetGuildLBConfig(guildID, LBDrones)
+	eliteCfg, _ = GetGuildLBConfig(guildID, LBEliteDrones)
+	gotIndexID = guildstate.GetGuildSettingString(guildID, channelIndexSettingKey(chID))
+
+	if gotIndexID != "2003" {
+		t.Fatalf("expected index to reuse 3rd pooled message %q, got %q", "2003", gotIndexID)
+	}
+	usedByLBs := map[string]bool{dronesCfg.MessageIDs[0]: true, eliteCfg.MessageIDs[0]: true}
+	if !usedByLBs["2001"] || !usedByLBs["2002"] {
+		t.Fatalf("expected LBs to reuse 2001 and 2002 in order, got drones=%v elite=%v", dronesCfg.MessageIDs, eliteCfg.MessageIDs)
+	}
+	deletes := shrinkClient.CallsTo("DeleteMessage")
+	if len(deletes) != 1 || deletes[0].Args[1] != "2004" {
+		t.Fatalf("expected leftover pooled message 2004 to be deleted, got %+v", deletes)
+	}
+}

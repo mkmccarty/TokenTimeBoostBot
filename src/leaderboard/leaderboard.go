@@ -53,6 +53,7 @@ const (
 	LBEggDaySEGain = "egg_day_se_gain"
 	LBEggDaySEPct  = "egg_day_se_pct"
 
+	LBVirtueStats       = "virtue_stats"
 	LBVirtueEggsSum     = "virtue_eggs_sum"
 	LBVirtueTEEarnedSum = "virtue_te_earned_sum"
 
@@ -177,8 +178,17 @@ var AllGroups = []LBGroup{
 // Add ships leaderboards dynamically.
 func init() {
 
-	// Combined virtue eggs and TE-earned-at-that-level leaderboards
+	// Combined virtue stats and virtue eggs leaderboards
 	AllLeaderboards = append(AllLeaderboards, LBDef{
+		Key:              LBVirtueStats,
+		DisplayName:      "Virtue Stats",
+		HeaderName:       "TE",
+		Description:      "Overview of Truth Eggs, Clothed TE, pending TE, delivered virtue eggs, and current virtue lay rate.",
+		ValueFmt:         "int",
+		HigherIsBetter:   true,
+		Source:           SourceFirstContact,
+		RetainRecentOnly: true,
+	}, LBDef{
 		Key:              LBVirtueEggsSum,
 		DisplayName:      "Virtue Eggs Delivered",
 		HeaderName:       "Delivered",
@@ -193,7 +203,7 @@ func init() {
 		Key:         "group_virtue_eggs",
 		DisplayName: "Virtue Eggs",
 		Members: []string{
-			LBTETotal, LBCTETotal, LBVirtueShifts, LBVirtueEggsSum, LBEggsCuriosity, LBEggsIntegrity, LBEggsHumility, LBEggsResilience, LBEggsKindness,
+			LBVirtueStats, LBTETotal, LBCTETotal, LBVirtueShifts, LBVirtueEggsSum, LBEggsCuriosity, LBEggsIntegrity, LBEggsHumility, LBEggsResilience, LBEggsKindness,
 		},
 	})
 
