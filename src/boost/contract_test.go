@@ -316,6 +316,12 @@ func TestCreateContractPlaystyleBoostOrder(t *testing.T) {
 	if contract1.BoostOrder != ContractOrderIHRFuzzy {
 		t.Errorf("expected default boost order for Leaderboard playstyle to be ContractOrderIHRFuzzy (%d), got %d", ContractOrderIHRFuzzy, contract1.BoostOrder)
 	}
+	if contract1.Style&ContractFlagFastrun == 0 {
+		t.Errorf("expected default style for Leaderboard playstyle to include ContractFlagFastrun, got %x", contract1.Style)
+	}
+	if contract1.Style&ContractFlagBanker != 0 {
+		t.Errorf("expected default style for Leaderboard playstyle to not include ContractFlagBanker, got %x", contract1.Style)
+	}
 
 	// Case 2: boostOrder is explicitly ContractOrderRandom (2) and PlayStyle is Leaderboard.
 	// It should override the default playstyle boost order and remain ContractOrderRandom.
@@ -875,6 +881,53 @@ func TestHandleContractSettingsReactionsFeatures(t *testing.T) {
 	}
 	if contract.Style&ContractFlagAMQP == 0 {
 		t.Errorf("Expected ContractFlagAMQP to remain set, style: %x", contract.Style)
+	}
+}
+
+func TestHandleContractSettingsReactionsLeaderboardStyle(t *testing.T) {
+	client := newTestClient()
+	contractID := "leaderboard-style-contract"
+	guildID := "guild-123"
+	channelID := "channel-leaderboard-style-1"
+	creatorUserID := "coordinator-user"
+	progenitors := []string{"farmer-1"}
+
+	contract, err := CreateContract(client, contractID, "coop-lb-style-test", ContractPlaystyleChill, 10, ContractOrderSignup, guildID, channelID, progenitors, creatorUserID, time.Now(), time.Now())
+	if err != nil {
+		t.Fatalf("Failed to create contract: %v", err)
+	}
+	defer func() {
+		ContractsMutex.Lock()
+		delete(Contracts, contract.ContractHash)
+		ContractsMutex.Unlock()
+	}()
+
+	// Switch play style to leaderboard: should default to Boost List style (ContractFlagFastrun), not Banker style
+	playEv := dctest.ComponentSelectEvent("cs_#play#"+contract.ContractHash, "leaderboard")
+	HandleContractSettingsReactions(client, playEv)
+
+	if contract.PlayStyle != ContractPlaystyleLeaderboard {
+		t.Errorf("expected PlayStyle to be ContractPlaystyleLeaderboard (%d), got %d", ContractPlaystyleLeaderboard, contract.PlayStyle)
+	}
+	if contract.Style&ContractFlagFastrun == 0 {
+		t.Errorf("expected ContractFlagFastrun to be set when switching to leaderboard, style: %x", contract.Style)
+	}
+	if contract.Style&ContractFlagBanker != 0 {
+		t.Errorf("expected ContractFlagBanker to be cleared when switching to leaderboard, style: %x", contract.Style)
+	}
+	if contract.BoostOrder != ContractOrderIHRFuzzy {
+		t.Errorf("expected BoostOrder to be ContractOrderIHRFuzzy (%d), got %d", ContractOrderIHRFuzzy, contract.BoostOrder)
+	}
+
+	// Explicitly selecting Banker style should still work for a leaderboard contract
+	bankerEv := dctest.ComponentSelectEvent("cs_#style#"+contract.ContractHash, "banker")
+	HandleContractSettingsReactions(client, bankerEv)
+
+	if contract.Style&ContractFlagBanker == 0 {
+		t.Errorf("expected ContractFlagBanker to be set after explicit selection, style: %x", contract.Style)
+	}
+	if contract.Style&ContractFlagFastrun != 0 {
+		t.Errorf("expected ContractFlagFastrun to be cleared after explicit banker selection, style: %x", contract.Style)
 	}
 }
 
