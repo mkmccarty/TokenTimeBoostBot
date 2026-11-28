@@ -1107,15 +1107,15 @@ func HandleContractSettingsReactions(client dc.Client, e *dc.ComponentEvent) {
 		}
 	}
 
-	// If the play style changed to leaderboard, then change to use Banker style
+	// If the play style changed to leaderboard, default to Boost list style
 	if contract.PlayStyle == ContractPlaystyleLeaderboard && originalPlayStyle != ContractPlaystyleLeaderboard {
-		contract.Style &= ^ContractFlagFastrun
-		contract.Style |= ContractFlagBanker
-		contract.BoostOrder = ContractOrderTVal
+		contract.Style &= ^ContractFlagBanker
+		contract.Style |= ContractFlagFastrun
+		contract.BoostOrder = ContractOrderIHRFuzzy
 		redrawSignup = true
 		redrawSettings = true
 	} else if originalPlayStyle == ContractPlaystyleLeaderboard && contract.PlayStyle != ContractPlaystyleLeaderboard {
-		// If the play style changed from leaderboard to something else, then change to use Boost list style
+		// If the play style changed from leaderboard to something else, ensure Boost list style
 		contract.Style &= ^ContractFlagBanker
 		contract.Style |= ContractFlagFastrun
 		redrawSignup = true

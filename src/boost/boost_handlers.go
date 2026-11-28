@@ -83,7 +83,7 @@ func getSignupContractSettings(channelID string, hashID string, thread bool) (st
 	})
 	playstyleOptions = append(playstyleOptions, dc.SelectOption{
 		Label:       "Leaderboard",
-		Description: "Banker Run + TBD",
+		Description: "Boost List Run + TBD",
 		Value:       "leaderboard",
 		Default:     (contract.PlayStyle == ContractPlaystyleLeaderboard),
 		Emoji:       ei.GetBotComponentEmoji("leaderboard"),
