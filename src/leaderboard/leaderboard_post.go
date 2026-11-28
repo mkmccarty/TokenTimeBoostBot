@@ -862,29 +862,24 @@ func findLookbackValueMap(lbType string, snapDate string, guildID string) (map[s
 	return out, false
 }
 
+const leaderboardPageSize = 25
+
 func buildMetricComponentBlocks(def LBDef, lbType, snapDate string, guildRows []LBEntry, prevMap map[string]float64, indexURL string) [][]dc.LayoutComponent {
-	pageSize := 25
 	allBlocks := buildMessageBlocks(def, guildRows, snapDate, prevMap, 0, indexURL)
 	usePagination := len(allBlocks) > 1
 	page := 0
 
-	displayRows := guildRows
-	if usePagination && len(guildRows) > pageSize {
-		displayRows = guildRows[:pageSize]
-	}
-
-	var blocks []string
 	if usePagination {
-		blocks = []string{buildPaginatedPageBlock(def, displayRows, snapDate, prevMap, 0, indexURL)}
-	} else {
-		blocks = buildMessageBlocks(def, displayRows, snapDate, prevMap, 0, indexURL)
-	}
-
-	out := make([][]dc.LayoutComponent, 0, len(blocks))
-	for _, text := range blocks {
-		if usePagination {
-			out = append(out, []dc.LayoutComponent{
-				dc.TextDisplay{Content: text},
+		pages := buildPaginatedPages(def, guildRows, snapDate, prevMap, indexURL)
+		if len(pages) == 0 {
+			return nil
+		}
+		if len(pages) == 1 {
+			return [][]dc.LayoutComponent{{dc.TextDisplay{Content: pages[0]}}}
+		}
+		return [][]dc.LayoutComponent{
+			{
+				dc.TextDisplay{Content: pages[0]},
 				dc.ActionRow{
 					Components: []dc.InteractiveComponent{
 						dc.Button{
@@ -897,16 +892,19 @@ func buildMetricComponentBlocks(def LBDef, lbType, snapDate string, guildRows []
 							Label:    "Next",
 							Style:    dc.ButtonSecondary,
 							CustomID: fmt.Sprintf("lb_p#%s#%s#%d", lbType, snapDate, page+1),
-							Disabled: false,
+							Disabled: page >= len(pages)-1,
 						},
 					},
 				},
-			})
-		} else {
-			out = append(out, []dc.LayoutComponent{
-				dc.TextDisplay{Content: text},
-			})
+			},
 		}
+	}
+
+	out := make([][]dc.LayoutComponent, 0, len(allBlocks))
+	for _, text := range allBlocks {
+		out = append(out, []dc.LayoutComponent{
+			dc.TextDisplay{Content: text},
+		})
 	}
 	return out
 }
@@ -999,27 +997,25 @@ func HandleLBPageButton(e *dc.ComponentEvent) {
 	}
 
 	guildRows, prevMap := getGuildRows(lbType, snapDate, e.GuildID())
-	pageSize := 25
-	start := page * pageSize
-	if start < 0 {
-		start = 0
-		page = 0
-	}
-	end := start + pageSize
-	if end > len(guildRows) {
-		end = len(guildRows)
-	}
-
-	displayRows := guildRows[start:end]
-	indexMsgID := guildstate.GetGuildSettingString(e.GuildID(), channelIndexSettingKey(e.ChannelID()))
-	indexURL := channelIndexURL(e.GuildID(), e.ChannelID(), indexMsgID)
-	text := buildPaginatedPageBlock(def, displayRows, snapDate, prevMap, start, indexURL)
-	if text == "" {
+	if len(guildRows) == 0 {
 		return
 	}
 
+	indexMsgID := guildstate.GetGuildSettingString(e.GuildID(), channelIndexSettingKey(e.ChannelID()))
+	indexURL := channelIndexURL(e.GuildID(), e.ChannelID(), indexMsgID)
+	pages := buildPaginatedPages(def, guildRows, snapDate, prevMap, indexURL)
+	if len(pages) == 0 {
+		return
+	}
+	if page < 0 {
+		page = 0
+	}
+	if page >= len(pages) {
+		page = len(pages) - 1
+	}
+
 	components := []dc.LayoutComponent{
-		dc.TextDisplay{Content: text},
+		dc.TextDisplay{Content: pages[page]},
 		dc.ActionRow{
 			Components: []dc.InteractiveComponent{
 				dc.Button{
@@ -1032,7 +1028,7 @@ func HandleLBPageButton(e *dc.ComponentEvent) {
 					Label:    "Next",
 					Style:    dc.ButtonSecondary,
 					CustomID: fmt.Sprintf("lb_p#%s#%s#%d", lbType, snapDate, page+1),
-					Disabled: end >= len(guildRows),
+					Disabled: page >= len(pages)-1,
 				},
 			},
 		},
@@ -1102,22 +1098,33 @@ func prepareMessageParts(def LBDef, rows []LBEntry, snapDate string, prevMap map
 	return header, colHeader, rowLines, footer
 }
 
-// buildPaginatedPageBlock formats a single page of leaderboard rows that fits
-// within discordMessageCharLimit while preserving the footer (index link and timestamp).
-func buildPaginatedPageBlock(def LBDef, rows []LBEntry, snapDate string, prevMap map[string]float64, rankOffset int, indexURL string) string {
-	header, colHeader, rowLines, footer := prepareMessageParts(def, rows, snapDate, prevMap, rankOffset, indexURL)
+// buildPaginatedPages formats leaderboard rows into one or more pages that each
+// contain at most leaderboardPageSize rows and fit within discordMessageCharLimit
+// while preserving the footer (index link and timestamp) on every page.
+func buildPaginatedPages(def LBDef, rows []LBEntry, snapDate string, prevMap map[string]float64, indexURL string) []string {
+	if len(rows) == 0 {
+		return nil
+	}
+	header, colHeader, rowLines, footer := prepareMessageParts(def, rows, snapDate, prevMap, 0, indexURL)
+	var pages []string
 	current := header + colHeader
+	rowsInPage := 0
+
 	for _, line := range rowLines {
 		candidate := current + line
-		if len(candidate)+len("```\n")+len(footer) > discordMessageCharLimit {
-			break
+		if rowsInPage > 0 && (rowsInPage >= leaderboardPageSize || len(candidate)+len("```\n")+len(footer) > discordMessageCharLimit) {
+			pages = append(pages, current+"```\n"+footer)
+			current = header + colHeader + line
+			rowsInPage = 1
+		} else {
+			current = candidate
+			rowsInPage++
 		}
-		current = candidate
 	}
-	if current == "" {
-		return ""
+	if rowsInPage > 0 {
+		pages = append(pages, current+"```\n"+footer)
 	}
-	return current + "```\n" + footer
+	return pages
 }
 
 // buildMessageBlocks formats the leaderboard rows into one or more text blocks
