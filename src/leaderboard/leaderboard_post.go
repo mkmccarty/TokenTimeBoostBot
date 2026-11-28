@@ -1279,8 +1279,12 @@ func renderTable(def LBDef, rows []LBEntry, prevMap map[string]float64, rankOffs
 	lastValue := 0.0
 	for i, r := range rows {
 		rank := i + 1 + rankOffset
+		rankVal := r.Value
+		if isVirtueStats {
+			rankVal = parseVirtueStatsDelivered(r.Details)
+		}
 		isTie := false
-		if i > 0 && r.Value == lastValue {
+		if i > 0 && rankVal == lastValue {
 			rank = lastRank
 			isTie = true
 		}
@@ -1453,7 +1457,7 @@ func renderTable(def LBDef, rows []LBEntry, prevMap map[string]float64, rankOffs
 		})
 
 		lastRank = rank
-		lastValue = r.Value
+		lastValue = rankVal
 	}
 
 	padField := func(s string, width int, align bottools.StringAlign) string {
