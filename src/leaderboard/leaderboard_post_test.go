@@ -298,3 +298,33 @@ func TestGetGuildRows_VirtueLeaderboardsFilterZeroShifts(t *testing.T) {
 		}
 	}
 }
+
+func TestRenderTable_VirtueEggsSumLayRateColumn(t *testing.T) {
+	def, ok := LBDefByKey(LBVirtueEggsSum)
+	if !ok {
+		t.Fatalf("expected leaderboard definition for %s", LBVirtueEggsSum)
+	}
+
+	rows := []LBEntry{
+		{LBType: LBVirtueEggsSum, Player: "p1", GameName: "OnVirtue", Value: 2e18, Details: "te:321 lr:1.25e+15"},
+		{LBType: LBVirtueEggsSum, Player: "p2", GameName: "OffVirtue", Value: 1e18, Details: "te:250"},
+	}
+
+	colHeader, rowLines, _ := renderTable(def, rows, map[string]float64{}, 0)
+
+	if !strings.Contains(colHeader, "| Lay Rate ") {
+		t.Fatalf("expected 'Lay Rate' column in header, got %q", colHeader)
+	}
+	if len(rowLines) != 2 {
+		t.Fatalf("expected 2 row lines, got %d", len(rowLines))
+	}
+	if !strings.Contains(rowLines[0], "1.25q/hr") {
+		t.Fatalf("expected formatted lay rate for player on virtue, got %q", rowLines[0])
+	}
+	if !strings.Contains(rowLines[0], "| 321 |") {
+		t.Fatalf("expected TE column preserved for player on virtue, got %q", rowLines[0])
+	}
+	if !strings.Contains(rowLines[1], "|        - ") {
+		t.Fatalf("expected hyphen for player off virtue, got %q", rowLines[1])
+	}
+}
