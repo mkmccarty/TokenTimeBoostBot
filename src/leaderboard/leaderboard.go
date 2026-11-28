@@ -183,7 +183,7 @@ func init() {
 		Key:              LBVirtueStats,
 		DisplayName:      "Virtue Stats",
 		HeaderName:       "TE",
-		Description:      "Overview of Truth Eggs, Clothed TE, pending TE, delivered virtue eggs, and current virtue lay rate.",
+		Description:      "Overview of Truth Eggs, Clothed TE, Pending TE, Delivered virtue eggs, and Active virtue lay rate.",
 		ValueFmt:         "int",
 		HigherIsBetter:   true,
 		Source:           SourceFirstContact,
