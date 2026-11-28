@@ -58,6 +58,8 @@ func TestRenderTable_AllLeaderboards(t *testing.T) {
 				row.Details = "na"
 			case def.Key == LBEggsCuriosity:
 				row.Details = "te:77"
+			case def.Key == LBVirtueStats:
+				row.Details = "cte:150 pending:3 eggs:1.5e+18 lr:1.25e+15"
 			case def.Key == LBVirtueEggsSum:
 				row.Details = "te:321"
 			case def.Key == LBCTETotal:
@@ -252,6 +254,7 @@ func TestGetGuildRows_VirtueLeaderboardsFilterZeroShifts(t *testing.T) {
 	shiftedUser := "test_user_virtue_shifted"
 
 	virtueTypes := []string{
+		LBVirtueStats,
 		LBTETotal,
 		LBCTETotal,
 		LBVirtueShifts,
@@ -274,6 +277,7 @@ func TestGetGuildRows_VirtueLeaderboardsFilterZeroShifts(t *testing.T) {
 	AddPlayerOptInTypes(guildID, shiftedUser, virtueTypes)
 
 	// Zero-shift player has legacy/stale rows across virtue leaderboards.
+	SaveLBEntry(LBEntry{LBType: LBVirtueStats, Player: zeroShiftUser, GameName: "ZeroShift", SnapDate: snapDate, Value: 5, Details: "cte:25 pending:0 eggs:1e+12"})
 	SaveLBEntry(LBEntry{LBType: LBVirtueShifts, Player: zeroShiftUser, GameName: "ZeroShift", SnapDate: snapDate, Value: 0})
 	SaveLBEntry(LBEntry{LBType: LBTETotal, Player: zeroShiftUser, GameName: "ZeroShift", SnapDate: snapDate, Value: 5})
 	SaveLBEntry(LBEntry{LBType: LBCTETotal, Player: zeroShiftUser, GameName: "ZeroShift", SnapDate: snapDate, Value: 25, Details: "actual:25"})
@@ -283,6 +287,7 @@ func TestGetGuildRows_VirtueLeaderboardsFilterZeroShifts(t *testing.T) {
 	SaveLBEntry(LBEntry{LBType: LBEggsIntegrity, Player: zeroShiftUser, GameName: "ZeroShift", SnapDate: snapDate, Value: 0, Details: "0 TE"})
 
 	// Shifted player has 1 shift (even with 0 TE).
+	SaveLBEntry(LBEntry{LBType: LBVirtueStats, Player: shiftedUser, GameName: "Shifted", SnapDate: snapDate, Value: 0, Details: "cte:12 pending:0 eggs:1000"})
 	SaveLBEntry(LBEntry{LBType: LBVirtueShifts, Player: shiftedUser, GameName: "Shifted", SnapDate: snapDate, Value: 1})
 	SaveLBEntry(LBEntry{LBType: LBTETotal, Player: shiftedUser, GameName: "Shifted", SnapDate: snapDate, Value: 0})
 	SaveLBEntry(LBEntry{LBType: LBCTETotal, Player: shiftedUser, GameName: "Shifted", SnapDate: snapDate, Value: 12, Details: "actual:12"})
@@ -299,32 +304,41 @@ func TestGetGuildRows_VirtueLeaderboardsFilterZeroShifts(t *testing.T) {
 	}
 }
 
-func TestRenderTable_VirtueEggsSumLayRateColumn(t *testing.T) {
-	def, ok := LBDefByKey(LBVirtueEggsSum)
+func TestRenderTable_VirtueStatsColumns(t *testing.T) {
+	def, ok := LBDefByKey(LBVirtueStats)
 	if !ok {
-		t.Fatalf("expected leaderboard definition for %s", LBVirtueEggsSum)
+		t.Fatalf("expected leaderboard definition for %s", LBVirtueStats)
 	}
 
 	rows := []LBEntry{
-		{LBType: LBVirtueEggsSum, Player: "p1", GameName: "OnVirtue", Value: 2e18, Details: "te:321 lr:1.25e+15"},
-		{LBType: LBVirtueEggsSum, Player: "p2", GameName: "OffVirtue", Value: 1e18, Details: "te:250"},
+		{LBType: LBVirtueStats, Player: "p1", GameName: "OnVirtue", Value: 120, Details: "cte:145 pending:5 eggs:2e+18 lr:1.25e+15"},
+		{LBType: LBVirtueStats, Player: "p2", GameName: "OffVirtue", Value: 100, Details: "cte:110 pending:0 eggs:1e+18"},
 	}
 
 	colHeader, rowLines, _ := renderTable(def, rows, map[string]float64{}, 0)
 
-	if !strings.Contains(colHeader, "| Lay Rate ") {
-		t.Fatalf("expected 'Lay Rate' column in header, got %q", colHeader)
+	for _, col := range []string{"|  TE |", "| CTE |", "| Pend |", "| Dlvrd |", "|  Layrate "} {
+		if !strings.Contains(colHeader, col) {
+			t.Fatalf("expected %q column in header, got %q", col, colHeader)
+		}
 	}
 	if len(rowLines) != 2 {
 		t.Fatalf("expected 2 row lines, got %d", len(rowLines))
 	}
-	if !strings.Contains(rowLines[0], "1.25q/hr") {
-		t.Fatalf("expected formatted lay rate for player on virtue, got %q", rowLines[0])
+	if !strings.Contains(rowLines[0], "120") || !strings.Contains(rowLines[0], "145") || !strings.Contains(rowLines[0], "|    5 |") || !strings.Contains(rowLines[0], "2Q") || !strings.Contains(rowLines[0], "1.25q/hr") {
+		t.Fatalf("unexpected row for player on virtue: %q", rowLines[0])
 	}
-	if !strings.Contains(rowLines[0], "| 321 |") {
-		t.Fatalf("expected TE column preserved for player on virtue, got %q", rowLines[0])
+	if !strings.Contains(rowLines[1], "|     home ") {
+		t.Fatalf("expected 'home' for player off virtue, got %q", rowLines[1])
 	}
-	if !strings.Contains(rowLines[1], "|        - ") {
-		t.Fatalf("expected hyphen for player off virtue, got %q", rowLines[1])
+
+	// Ensure Virtue Eggs Delivered no longer renders a lay rate column.
+	sumDef, ok := LBDefByKey(LBVirtueEggsSum)
+	if !ok {
+		t.Fatalf("expected leaderboard definition for %s", LBVirtueEggsSum)
+	}
+	sumHeader, _, _ := renderTable(sumDef, []LBEntry{{LBType: LBVirtueEggsSum, Player: "p1", GameName: "OnVirtue", Value: 2e18, Details: "te:321"}}, map[string]float64{}, 0)
+	if strings.Contains(sumHeader, "Lay") {
+		t.Fatalf("did not expect lay rate column on %s, got %q", LBVirtueEggsSum, sumHeader)
 	}
 }

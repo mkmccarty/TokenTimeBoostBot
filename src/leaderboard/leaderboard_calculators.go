@@ -180,17 +180,26 @@ func RunCalculators(
 			totalEggs += delivered
 			totalTEAtLevel += int(ei.CountTruthEggTiersPassed(delivered))
 		}
-		virtueEggsDetails := fmt.Sprintf("te:%d", totalTEAtLevel)
-		if layRate, onVirtue := calculateVirtueLayRate(backup); onVirtue {
-			virtueEggsDetails = fmt.Sprintf("te:%d lr:%g", totalTEAtLevel, layRate)
-		}
 		emit(LBEntry{
 			LBType:   LBVirtueEggsSum,
 			Player:   userID,
 			GameName: gameName,
 			SnapDate: snapDate,
 			Value:    totalEggs,
-			Details:  virtueEggsDetails,
+			Details:  fmt.Sprintf("te:%d", totalTEAtLevel),
+		})
+
+		virtueStatsDetails := fmt.Sprintf("cte:%f pending:%d eggs:%g", maxCTE, int(math.Round(pendingTE)), totalEggs)
+		if layRate, onVirtue := calculateVirtueLayRate(backup); onVirtue {
+			virtueStatsDetails = fmt.Sprintf("%s lr:%g", virtueStatsDetails, layRate)
+		}
+		emit(LBEntry{
+			LBType:   LBVirtueStats,
+			Player:   userID,
+			GameName: gameName,
+			SnapDate: snapDate,
+			Value:    float64(claimedTE),
+			Details:  virtueStatsDetails,
 		})
 	}
 

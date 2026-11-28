@@ -180,8 +180,10 @@ func PostLeaderboards(client dc.Client, snapDate string, guildID string, target 
 
 			guildIDForChannel := cList[0].GuildID
 			existingIndexMsgID := ""
+			var pool *channelMessagePool
 			if action != "bump" && action != "new" {
 				existingIndexMsgID = guildstate.GetGuildSettingString(guildIDForChannel, channelIndexSettingKey(chID))
+				pool = newChannelMessagePool(cList, targetSet, existingIndexMsgID)
 			}
 
 			if action == "new" && client != nil {
@@ -194,11 +196,18 @@ func PostLeaderboards(client dc.Client, snapDate string, guildID string, target 
 
 			var postedMetrics []postedMetricInfo
 			for _, cfg := range cList {
-				metrics := postOneLeaderboard(client, cfg, snapDate, targetSet, action, existingIndexMsgID, &prog, onProgress)
+				metrics := postOneLeaderboard(client, cfg, snapDate, targetSet, action, existingIndexMsgID, pool, &prog, onProgress)
 				postedMetrics = append(postedMetrics, metrics...)
 			}
 
-			newIndexMsgID := postChannelIndex(client, guildIDForChannel, chID, action, time.Now())
+			newIndexMsgID := postChannelIndexWithPool(client, guildIDForChannel, chID, action, time.Now(), pool)
+			if pool != nil && client != nil {
+				for _, orphanID := range pool.remaining() {
+					log.Printf("leaderboard: deleting orphaned pooled message %s in channel %s", orphanID, chID)
+					_ = client.DeleteMessage(chID, orphanID)
+					time.Sleep(rateLimitDelay)
+				}
+			}
 			if newIndexMsgID != "" && newIndexMsgID != existingIndexMsgID {
 				updatePostedMetricsIndexLink(client, guildIDForChannel, chID, snapDate, newIndexMsgID, postedMetrics)
 			}
@@ -245,8 +254,142 @@ type postedMetricInfo struct {
 	MessageID string
 }
 
+// channelMessagePool manages an ordered pool of existing Discord message IDs
+// in a channel during an "update" run so that leaderboards and the channel
+// index reuse existing messages in order, append new ones at the bottom, and
+// ensure the index is always the final message.
+type channelMessagePool struct {
+	ids     []string
+	next    int
+	missing map[string]bool
+}
+
+func newChannelMessagePool(cList []LBConfig, targetSet map[string]struct{}, existingIndexMsgID string) *channelMessagePool {
+	reserved := make(map[string]bool)
+	if len(targetSet) > 0 {
+		for _, cfg := range cList {
+			memberKeys := ExpandConfigKey(cfg.LBType)
+			for i, lbType := range memberKeys {
+				if !shouldProcessMember(lbType, targetSet) && i < len(cfg.MessageIDs) && cfg.MessageIDs[i] != "" {
+					reserved[cfg.MessageIDs[i]] = true
+				}
+			}
+		}
+	}
+
+	seen := make(map[string]bool)
+	var ids []string
+	addID := func(id string) {
+		if id == "" || reserved[id] || seen[id] {
+			return
+		}
+		seen[id] = true
+		ids = append(ids, id)
+	}
+
+	for _, cfg := range cList {
+		for _, id := range cfg.MessageIDs {
+			addID(id)
+		}
+	}
+	addID(existingIndexMsgID)
+
+	// If all IDs are numeric Discord snowflakes, sort ascending so the pool
+	// strictly follows top-to-bottom channel order even if a previous run left
+	// the index above newly posted leaderboards.
+	allNumeric := len(ids) > 1
+	parsed := make([]uint64, len(ids))
+	for i, id := range ids {
+		v, err := strconv.ParseUint(id, 10, 64)
+		if err != nil {
+			allNumeric = false
+			break
+		}
+		parsed[i] = v
+	}
+	if allNumeric {
+		type idPair struct {
+			raw string
+			num uint64
+		}
+		pairs := make([]idPair, len(ids))
+		for i := range ids {
+			pairs[i] = idPair{raw: ids[i], num: parsed[i]}
+		}
+		sort.Slice(pairs, func(i, j int) bool {
+			return pairs[i].num < pairs[j].num
+		})
+		for i := range pairs {
+			ids[i] = pairs[i].raw
+		}
+	}
+
+	return &channelMessagePool{
+		ids:     ids,
+		missing: make(map[string]bool),
+	}
+}
+
+func (p *channelMessagePool) pop() (string, bool) {
+	if p == nil || p.next >= len(p.ids) {
+		return "", false
+	}
+	id := p.ids[p.next]
+	p.next++
+	return id, true
+}
+
+func (p *channelMessagePool) markMissing(id string) {
+	if p != nil && id != "" {
+		p.missing[id] = true
+	}
+}
+
+func (p *channelMessagePool) remaining() []string {
+	if p == nil || p.next >= len(p.ids) {
+		return nil
+	}
+	var out []string
+	for _, id := range p.ids[p.next:] {
+		if id != "" && !p.missing[id] {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+func editOrSendFromPool(client dc.Client, channelID string, components []dc.LayoutComponent, pool *channelMessagePool) (string, bool, error) {
+	if pool != nil {
+		for {
+			candidateID, ok := pool.pop()
+			if !ok {
+				break
+			}
+			if _, err := client.EditMessage(channelID, candidateID, dc.Message{Components: components}); err != nil {
+				log.Printf("leaderboard: failed to edit pooled message %s in channel %s: %v", candidateID, channelID, err)
+				switch classifyEditFailure(err) {
+				case editFailureRepost:
+					pool.markMissing(candidateID)
+					continue
+				case editFailureChannelGone:
+					return "", true, err
+				case editFailureRetryLater:
+					return candidateID, false, err
+				}
+			}
+			return candidateID, false, nil
+		}
+	}
+
+	msg, err := sendNewLBMessage(client, channelID, components)
+	if err != nil {
+		return "", isChannelNotFound(err), err
+	}
+	return msg.ID, false, nil
+}
+
 // postOneLeaderboard handles the expanded posting of a single config (which might be a group).
-func postOneLeaderboard(client dc.Client, cfg LBConfig, snapDate string, targetSet map[string]struct{}, action string, indexMsgID string, prog *PostProgress, onProgress func(string)) []postedMetricInfo {
+func postOneLeaderboard(client dc.Client, cfg LBConfig, snapDate string, targetSet map[string]struct{}, action string, indexMsgID string, pool *channelMessagePool, prog *PostProgress, onProgress func(string)) []postedMetricInfo {
 	memberKeys := ExpandConfigKey(cfg.LBType)
 	var newMsgIDs []string
 	var postedMetrics []postedMetricInfo
@@ -308,7 +451,7 @@ func postOneLeaderboard(client dc.Client, cfg LBConfig, snapDate string, targetS
 
 		start := time.Now()
 		prevCount := len(newMsgIDs)
-		postSingleMetric(client, cfg, lbType, snapDate, indexURL, &newMsgIDs, &msgIDOffset, &forceNewPosts)
+		postSingleMetric(client, cfg, lbType, snapDate, indexURL, pool, &newMsgIDs, &msgIDOffset, &forceNewPosts)
 		if len(newMsgIDs) > prevCount {
 			if msgID := newMsgIDs[len(newMsgIDs)-1]; msgID != "" {
 				postedMetrics = append(postedMetrics, postedMetricInfo{
@@ -325,7 +468,9 @@ func postOneLeaderboard(client dc.Client, cfg LBConfig, snapDate string, targetS
 
 	// Clean up any leftover/orphaned messages from the channel that were not reused.
 	// For "new" action we intentionally keep old messages and only post fresh ones.
-	if action != "new" {
+	// When using a channel-wide pool, leftover messages are deleted after all configs
+	// and the channel index finish drawing from the pool.
+	if action != "new" && pool == nil {
 		newMsgIDsMap := make(map[string]bool)
 		for _, id := range newMsgIDs {
 			if id != "" {
@@ -431,6 +576,10 @@ func buildChannelIndexComponents(guildID, channelID string, configs []LBConfig, 
 // according to the requested action ("update", "bump", or "new") and returns
 // the resulting index message ID if one is active.
 func postChannelIndex(client dc.Client, guildID, channelID, action string, postedAt time.Time) string {
+	return postChannelIndexWithPool(client, guildID, channelID, action, postedAt, nil)
+}
+
+func postChannelIndexWithPool(client dc.Client, guildID, channelID, action string, postedAt time.Time, pool *channelMessagePool) string {
 	if client == nil || guildID == "" || channelID == "" {
 		return ""
 	}
@@ -449,6 +598,24 @@ func postChannelIndex(client dc.Client, guildID, channelID, action string, poste
 	key := channelIndexSettingKey(channelID)
 	oldMsgID := guildstate.GetGuildSettingString(guildID, key)
 	forceNew := action == "bump" || action == "new"
+
+	if !forceNew && pool != nil {
+		msgID, channelGone, err := editOrSendFromPool(client, channelID, components, pool)
+		if err != nil {
+			if channelGone {
+				guildstate.SetGuildSettingString(guildID, key, "")
+				return ""
+			}
+			if msgID != "" {
+				guildstate.SetGuildSettingString(guildID, key, msgID)
+				return msgID
+			}
+			log.Printf("leaderboard: failed to post pooled index message in channel %s: %v", channelID, err)
+			return ""
+		}
+		guildstate.SetGuildSettingString(guildID, key, msgID)
+		return msgID
+	}
 
 	if !forceNew && oldMsgID != "" {
 		if _, err := client.EditMessage(channelID, oldMsgID, dc.Message{Components: components}); err != nil {
@@ -549,7 +716,7 @@ func parseLayRateFromDetails(details string) (float64, bool) {
 
 func isVirtueLeaderboard(lbType string) bool {
 	switch lbType {
-	case LBTETotal, LBCTETotal, LBVirtueShifts, LBTEPerShift, LBVirtueEggsSum,
+	case LBVirtueStats, LBTETotal, LBCTETotal, LBVirtueShifts, LBTEPerShift, LBVirtueEggsSum,
 		LBEggsCuriosity, LBEggsIntegrity, LBEggsHumility, LBEggsResilience, LBEggsKindness:
 		return true
 	default:
@@ -744,7 +911,7 @@ func buildMetricComponentBlocks(def LBDef, lbType, snapDate string, guildRows []
 	return out
 }
 
-func postSingleMetric(client dc.Client, cfg LBConfig, lbType, snapDate, indexURL string, newMsgIDs *[]string, msgIDOffset *int, forceNewPosts *bool) {
+func postSingleMetric(client dc.Client, cfg LBConfig, lbType, snapDate, indexURL string, pool *channelMessagePool, newMsgIDs *[]string, msgIDOffset *int, forceNewPosts *bool) {
 	def, _ := LBDefByKey(lbType)
 	guildRows, prevMap := getGuildRows(lbType, snapDate, cfg.GuildID)
 
@@ -757,6 +924,20 @@ func postSingleMetric(client dc.Client, cfg LBConfig, lbType, snapDate, indexURL
 
 	componentBlocks := buildMetricComponentBlocks(def, lbType, snapDate, guildRows, prevMap, indexURL)
 	for _, components := range componentBlocks {
+		if !*forceNewPosts && pool != nil {
+			msgID, channelGone, err := editOrSendFromPool(client, cfg.ChannelID, components, pool)
+			if channelGone {
+				log.Printf("leaderboard: channel %s not found for guild %s - deleting config", cfg.ChannelID, cfg.GuildID)
+				_ = DeleteGuildLBConfig(cfg.GuildID, cfg.LBType)
+				return
+			}
+			if err != nil && msgID == "" {
+				log.Printf("leaderboard: failed to post pooled metric to channel %s: %v", cfg.ChannelID, err)
+			}
+			*newMsgIDs = append(*newMsgIDs, msgID)
+			*msgIDOffset++
+			continue
+		}
 
 		if !*forceNewPosts && *msgIDOffset < len(cfg.MessageIDs) && cfg.MessageIDs[*msgIDOffset] != "" {
 			msgID := cfg.MessageIDs[*msgIDOffset]
@@ -993,9 +1174,12 @@ func renderTable(def LBDef, rows []LBEntry, prevMap map[string]float64, rankOffs
 	isEB := def.Key == LBEarningsBonus || def.Key == LBFutureEarningsBonus
 	hasCTEComparisonColumn := def.Key == LBCTETotal
 	hasTEColumn := def.Key == LBEggsCuriosity || def.Key == LBEggsIntegrity || def.Key == LBEggsHumility || def.Key == LBEggsResilience || def.Key == LBEggsKindness || def.Key == LBVirtueEggsSum
-	hasLayRateColumn := def.Key == LBVirtueEggsSum
+	isVirtueStats := def.Key == LBVirtueStats
 	teWidth := runewidth.StringWidth("TE")
-	layRateWidth := runewidth.StringWidth("Lay Rate")
+	virtueStatsCTEWidth := runewidth.StringWidth("CTE")
+	virtueStatsPendingWidth := runewidth.StringWidth("Pend")
+	virtueStatsDeliveredWidth := runewidth.StringWidth("Dlvrd")
+	virtueStatsLayrateWidth := runewidth.StringWidth("Layrate")
 	actualCTEWidth := runewidth.StringWidth("CTE")
 	soulMirrorCommonWidth := runewidth.StringWidth("C")
 	soulMirrorEpicWidth := runewidth.StringWidth("E")
@@ -1027,7 +1211,10 @@ func renderTable(def LBDef, rows []LBEntry, prevMap map[string]float64, rankOffs
 		displayValStr             string
 		dressedValStr             string
 		teStr                     string
-		layRateStr                string
+		virtueStatsCTEStr         string
+		virtueStatsPendingStr     string
+		virtueStatsDeliveredStr   string
+		virtueStatsLayrateStr     string
 		actualCTEStr              string
 		soulMirrorCommonStr       string
 		soulMirrorEpicStr         string
@@ -1143,15 +1330,34 @@ func renderTable(def LBDef, rows []LBEntry, prevMap map[string]float64, rankOffs
 			}
 		}
 
-		layRateStr := ""
-		if hasLayRateColumn {
-			if lr, ok := parseLayRateFromDetails(r.Details); ok {
-				layRateStr = ei.FormatEIValue(lr, map[string]any{"decimals": 2, "trim": true}) + "/hr"
-			} else {
-				layRateStr = "-"
+		virtueStatsCTEStr, virtueStatsPendingStr, virtueStatsDeliveredStr, virtueStatsLayrateStr := "", "", "", ""
+		if isVirtueStats {
+			virtueStatsCTEStr = "-"
+			virtueStatsPendingStr = "-"
+			virtueStatsDeliveredStr = "-"
+			virtueStatsLayrateStr = "home"
+			var cte float64
+			var pending int
+			var eggs float64
+			if _, err := fmt.Sscanf(r.Details, "cte:%f pending:%d eggs:%f", &cte, &pending, &eggs); err == nil {
+				virtueStatsCTEStr = formatCTE(cte)
+				virtueStatsPendingStr = fmt.Sprintf("%d", pending)
+				virtueStatsDeliveredStr = FormatLBValue("ei", eggs)
 			}
-			if w := runewidth.StringWidth(layRateStr); w > layRateWidth {
-				layRateWidth = w
+			if lr, ok := parseLayRateFromDetails(r.Details); ok {
+				virtueStatsLayrateStr = ei.FormatEIValue(lr, map[string]any{"decimals": 2, "trim": true}) + "/hr"
+			}
+			if w := runewidth.StringWidth(virtueStatsCTEStr); w > virtueStatsCTEWidth {
+				virtueStatsCTEWidth = w
+			}
+			if w := runewidth.StringWidth(virtueStatsPendingStr); w > virtueStatsPendingWidth {
+				virtueStatsPendingWidth = w
+			}
+			if w := runewidth.StringWidth(virtueStatsDeliveredStr); w > virtueStatsDeliveredWidth {
+				virtueStatsDeliveredWidth = w
+			}
+			if w := runewidth.StringWidth(virtueStatsLayrateStr); w > virtueStatsLayrateWidth {
+				virtueStatsLayrateWidth = w
 			}
 		}
 
@@ -1224,7 +1430,10 @@ func renderTable(def LBDef, rows []LBEntry, prevMap map[string]float64, rankOffs
 			displayValStr:             displayValStr,
 			dressedValStr:             dressedValStr,
 			teStr:                     teStr,
-			layRateStr:                layRateStr,
+			virtueStatsCTEStr:         virtueStatsCTEStr,
+			virtueStatsPendingStr:     virtueStatsPendingStr,
+			virtueStatsDeliveredStr:   virtueStatsDeliveredStr,
+			virtueStatsLayrateStr:     virtueStatsLayrateStr,
 			actualCTEStr:              actualCTEStr,
 			soulMirrorCommonStr:       soulMirrorCommonStr,
 			soulMirrorEpicStr:         soulMirrorEpicStr,
@@ -1261,17 +1470,24 @@ func renderTable(def LBDef, rows []LBEntry, prevMap map[string]float64, rankOffs
 			padField("CTE", actualCTEWidth, bottools.StringAlignRight),
 		}, "|")
 		colHeader = fmt.Sprintf("```\n%s\n%s\n", headerLine, strings.Repeat("-", runewidth.StringWidth(headerLine)))
+	} else if isVirtueStats {
+		headerLine := strings.Join([]string{
+			padField(rankHeader, rankWidth, bottools.StringAlignLeft),
+			padField("Name", maxNameWidth, bottools.StringAlignLeft),
+			padField("TE", maxValOnlyWidth, bottools.StringAlignRight),
+			padField("CTE", virtueStatsCTEWidth, bottools.StringAlignRight),
+			padField("Pend", virtueStatsPendingWidth, bottools.StringAlignRight),
+			padField("Dlvrd", virtueStatsDeliveredWidth, bottools.StringAlignRight),
+			padField("Layrate", virtueStatsLayrateWidth, bottools.StringAlignRight),
+		}, "|")
+		colHeader = fmt.Sprintf("```\n%s\n%s\n", headerLine, strings.Repeat("-", runewidth.StringWidth(headerLine)))
 	} else if hasTEColumn {
-		cols := []string{
+		headerLine := strings.Join([]string{
 			padField(rankHeader, rankWidth, bottools.StringAlignLeft),
 			padField("Name", maxNameWidth, bottools.StringAlignLeft),
 			padField(shortDisplayName, maxValOnlyWidth, bottools.StringAlignRight),
 			padField("TE", teWidth, bottools.StringAlignRight),
-		}
-		if hasLayRateColumn {
-			cols = append(cols, padField("Lay Rate", layRateWidth, bottools.StringAlignRight))
-		}
-		headerLine := strings.Join(cols, "|")
+		}, "|")
 		colHeader = fmt.Sprintf("```\n%s\n%s\n", headerLine, strings.Repeat("-", runewidth.StringWidth(headerLine)))
 	} else if def.Key == LBSoulMirrors {
 		headerLine := strings.Join([]string{
@@ -1345,17 +1561,26 @@ func renderTable(def LBDef, rows []LBEntry, prevMap map[string]float64, rankOffs
 			continue
 		}
 
+		if isVirtueStats {
+			rowLines = append(rowLines, fmt.Sprintf("%s\n", strings.Join([]string{
+				padField(info.rankStr, rankWidth, bottools.StringAlignLeft),
+				padField(info.nameStr, maxNameWidth, bottools.StringAlignLeft),
+				padField(info.displayValStr, maxValOnlyWidth, bottools.StringAlignRight),
+				padField(info.virtueStatsCTEStr, virtueStatsCTEWidth, bottools.StringAlignRight),
+				padField(info.virtueStatsPendingStr, virtueStatsPendingWidth, bottools.StringAlignRight),
+				padField(info.virtueStatsDeliveredStr, virtueStatsDeliveredWidth, bottools.StringAlignRight),
+				padField(info.virtueStatsLayrateStr, virtueStatsLayrateWidth, bottools.StringAlignRight),
+			}, "|")))
+			continue
+		}
+
 		if hasTEColumn {
-			cols := []string{
+			rowLines = append(rowLines, fmt.Sprintf("%s%s\n", strings.Join([]string{
 				padField(info.rankStr, rankWidth, bottools.StringAlignLeft),
 				padField(info.nameStr, maxNameWidth, bottools.StringAlignLeft),
 				padField(info.displayValStr, maxValOnlyWidth, bottools.StringAlignRight),
 				padField(info.teStr, teWidth, bottools.StringAlignRight),
-			}
-			if hasLayRateColumn {
-				cols = append(cols, padField(info.layRateStr, layRateWidth, bottools.StringAlignRight))
-			}
-			rowLines = append(rowLines, fmt.Sprintf("%s%s\n", strings.Join(cols, "|"), detail))
+			}, "|"), detail))
 			continue
 		}
 

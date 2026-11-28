@@ -145,6 +145,7 @@ func TestEarningsBonusRegistryDefinitions(t *testing.T) {
 
 func TestRunCalculators_VirtueLeaderboardsRequireAtLeastOneShift(t *testing.T) {
 	allVirtueKeys := []string{
+		LBVirtueStats,
 		LBTETotal,
 		LBCTETotal,
 		LBVirtueShifts,
@@ -198,8 +199,8 @@ func TestRunCalculators_VirtueLeaderboardsRequireAtLeastOneShift(t *testing.T) {
 	})
 }
 
-func TestRunCalculators_VirtueEggsSumLayRate(t *testing.T) {
-	t.Run("on virtue farm includes lay rate in details", func(t *testing.T) {
+func TestRunCalculators_VirtueStats(t *testing.T) {
+	t.Run("on virtue farm includes lay rate in virtue_stats and omits from virtue_eggs_sum", func(t *testing.T) {
 		maker := ei.NewBackupMaker("EI1234567890123456", "OnVirtueFarmer")
 		backup := maker.GetBackup()
 		// NewBackupMaker initializes home farm to Egg_CURIOSITY; populate habs and vehicles.
@@ -214,23 +215,34 @@ func TestRunCalculators_VirtueEggsSumLayRate(t *testing.T) {
 			EggsDelivered: []float64{1e12, 0, 0, 0, 0},
 		}
 
-		entries := RunCalculators("test-user-on-virtue", backup, nil, []string{LBVirtueEggsSum}, "2026-11-28", 0)
-		if len(entries) != 1 {
-			t.Fatalf("expected 1 entry, got %d", len(entries))
+		entries := RunCalculators("test-user-on-virtue", backup, nil, []string{LBVirtueStats, LBVirtueEggsSum}, "2026-11-28", 0)
+		byType := make(map[string]LBEntry, len(entries))
+		for _, e := range entries {
+			byType[e.LBType] = e
 		}
-		lr, ok := parseLayRateFromDetails(entries[0].Details)
+
+		vs, ok := byType[LBVirtueStats]
 		if !ok {
-			t.Fatalf("expected lay rate in details for player on virtue farm, got %q", entries[0].Details)
+			t.Fatalf("expected %s entry to be emitted", LBVirtueStats)
 		}
-		if lr <= 0 {
-			t.Errorf("expected positive lay rate for player on virtue farm, got %f", lr)
+		lr, hasLR := parseLayRateFromDetails(vs.Details)
+		if !hasLR || lr <= 0 {
+			t.Fatalf("expected positive lay rate in %s details, got %q", LBVirtueStats, vs.Details)
 		}
-		if te := parseTEFromDetails(entries[0].Details); te <= 0 {
-			t.Errorf("expected positive TE parsed from details %q, got %d", entries[0].Details, te)
+		if !strings.Contains(vs.Details, "cte:") || !strings.Contains(vs.Details, "pending:") || !strings.Contains(vs.Details, "eggs:") {
+			t.Errorf("expected cte/pending/eggs fields in %s details, got %q", LBVirtueStats, vs.Details)
+		}
+
+		sumEntry, ok := byType[LBVirtueEggsSum]
+		if !ok {
+			t.Fatalf("expected %s entry to be emitted", LBVirtueEggsSum)
+		}
+		if _, hasSumLR := parseLayRateFromDetails(sumEntry.Details); hasSumLR {
+			t.Errorf("did not expect lay rate in %s details, got %q", LBVirtueEggsSum, sumEntry.Details)
 		}
 	})
 
-	t.Run("off virtue farm omits lay rate from details", func(t *testing.T) {
+	t.Run("off virtue farm omits lay rate from virtue_stats", func(t *testing.T) {
 		maker := ei.NewBackupMaker("EI1234567890123456", "OffVirtueFarmer")
 		backup := maker.GetBackup()
 		backup.Farms[0].EggType = ei.Egg_UNIVERSE.Enum()
@@ -241,12 +253,26 @@ func TestRunCalculators_VirtueEggsSumLayRate(t *testing.T) {
 			EggsDelivered: []float64{1e12, 0, 0, 0, 0},
 		}
 
-		entries := RunCalculators("test-user-off-virtue", backup, nil, []string{LBVirtueEggsSum}, "2026-11-28", 0)
+		entries := RunCalculators("test-user-off-virtue", backup, nil, []string{LBVirtueStats}, "2026-11-28", 0)
 		if len(entries) != 1 {
 			t.Fatalf("expected 1 entry, got %d", len(entries))
 		}
 		if _, ok := parseLayRateFromDetails(entries[0].Details); ok {
 			t.Fatalf("did not expect lay rate in details when off virtue farm, got %q", entries[0].Details)
+		}
+	})
+
+	t.Run("virtue_stats is a member of group_virtue_eggs", func(t *testing.T) {
+		members := ExpandConfigKey("group_virtue_eggs")
+		found := false
+		for _, m := range members {
+			if m == LBVirtueStats {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("expected %s in group_virtue_eggs members, got %v", LBVirtueStats, members)
 		}
 	})
 }
