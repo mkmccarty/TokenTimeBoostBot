@@ -245,6 +245,9 @@ func changeContractState(contract *Contract, newstate int) {
 		contract.Banker.CurrentBanker = ""
 	}
 
+	if !isAwayWatchBoostingState(contract.State) {
+		stopAwayWatch(contract.ContractHash)
+	}
 }
 
 // DeleteContract will delete the contract
@@ -279,6 +282,7 @@ func DeleteContract(client dc.Client, guildID string, channelID string) (string,
 	contract.mutex.Unlock()
 	saveData(contract.ContractHash)
 	ContractsMutex.Lock()
+	stopAwayWatch(coopHash)
 	delete(Contracts, coopHash)
 	ContractsMutex.Unlock()
 
@@ -2022,6 +2026,7 @@ func StartContractBoosting(client dc.Client, guildID string, channelID string, u
 
 	contract.enforceOnlyOneTokenTimeBooster()
 
+	setActiveBoostClient(client)
 	AddBoostersToThread(client, contract)
 	go updateCoopDeflectorsFromStatus(contract)
 

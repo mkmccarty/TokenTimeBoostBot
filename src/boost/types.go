@@ -133,6 +133,7 @@ const (
 	ContractFlagFastrun         = 0x4000
 	ContractFlagBanker          = 0x8000
 	ContractFlagAMQP            = 0x20000
+	ContractFlagAwayWatch       = 0x40000
 
 	ContractStyleFastrun       = ContractFlagFastrun
 	ContractStyleFastrunBanker = ContractFlagBanker

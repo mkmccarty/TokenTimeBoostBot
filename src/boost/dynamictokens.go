@@ -1464,6 +1464,7 @@ func handleCoopStatusForActiveContracts(contractID, coopID string, coopStatus *e
 
 	for _, c := range matching {
 		applyCoopStatusDeflectors(c, coopStatus)
+		handleAwayWatchFromCoopStatus(c, coopStatus)
 	}
 }
 

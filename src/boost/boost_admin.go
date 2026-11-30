@@ -400,6 +400,7 @@ func finishContractByHash(client dc.Client, contractHash string) error {
 	contract.State = ContractStateArchive
 	//_ = saveEndData(contract) // Save for historical purposes
 	saveData(contract.ContractHash)
+	stopAwayWatch(contract.ContractHash)
 	ContractsMutex.Lock()
 	delete(Contracts, contract.ContractHash)
 	ContractsMutex.Unlock()
