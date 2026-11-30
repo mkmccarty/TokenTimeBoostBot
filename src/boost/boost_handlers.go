@@ -157,6 +157,18 @@ func getSignupContractSettings(channelID string, hashID string, thread bool) (st
 		})
 	}
 
+	if contract.PlayStyle == ContractPlaystyleLeaderboard {
+		featuresOptions = append(featuresOptions, dc.SelectOption{
+			Label:       "Away Watch (5m)",
+			Description: "Ping players away >5m during boosting",
+			Value:       "awaywatch",
+			Default:     (contract.Style & ContractFlagAwayWatch) != 0,
+			Emoji: &dc.Emoji{
+				Name: "💤",
+			},
+		})
+	}
+
 	return builder.String(), []dc.LayoutComponent{
 		dc.ActionRow{
 			Components: []dc.InteractiveComponent{

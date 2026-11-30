@@ -975,6 +975,7 @@ func registerGatewayHandlers() {
 		watch.LoadVirtueSiloWatches(botClient())
 		watch.LoadContractSiloWatches(botClient())
 		watch.LoadContractCompletionWatches(botClient())
+		boost.LoadAwayWatches(botClient())
 	})
 
 	bot.OnMessage(func(e *dc.MessageEvent) {

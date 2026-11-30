@@ -802,7 +802,7 @@ func HandleContractSettingsReactions(client dc.Client, e *dc.ComponentEvent) {
 			slices.Contains(dataValues, "dynamic")
 
 		if !hasHigherTokenOption {
-			// If threshold was selected alongside other features like amqp, update AMQP flag before showing modal
+			// If threshold was selected alongside other features like amqp/awaywatch, update flags before showing modal
 			if contract := FindContractByHash(contractHash); contract != nil {
 				if slices.Contains(dataValues, "amqp") {
 					wasAMQP := contract.Style&ContractFlagAMQP != 0
@@ -813,6 +813,12 @@ func HandleContractSettingsReactions(client dc.Client, e *dc.ComponentEvent) {
 				} else {
 					contract.Style &= ^ContractFlagAMQP
 				}
+				if contract.PlayStyle == ContractPlaystyleLeaderboard && slices.Contains(dataValues, "awaywatch") {
+					contract.Style |= ContractFlagAwayWatch
+				} else {
+					contract.Style &= ^ContractFlagAwayWatch
+				}
+				syncAwayWatchSetting(client, contract)
 			}
 			SendThresholdModal(e, contractHash)
 			return
@@ -862,6 +868,21 @@ func HandleContractSettingsReactions(client dc.Client, e *dc.ComponentEvent) {
 		} else {
 			contract.Style &= ^ContractFlagAMQP
 		}
+
+		// Away watch is independent of token quantity and restricted to Leaderboard contracts
+		wasAwayWatch := contract.Style&ContractFlagAwayWatch != 0
+		if contract.PlayStyle == ContractPlaystyleLeaderboard && slices.Contains(values, "awaywatch") {
+			contract.Style |= ContractFlagAwayWatch
+			if !wasAwayWatch {
+				_ = e.Followup(dc.Message{
+					Content:   awayWatchEnabledDescription,
+					Ephemeral: true,
+				})
+			}
+		} else {
+			contract.Style &= ^ContractFlagAwayWatch
+		}
+		syncAwayWatchSetting(client, contract)
 
 		// Find token option if selected (mutually exclusive).
 		// In the menu, the options are ordered: boost4, boost6, boost8, dynamic, threshold.
@@ -1117,7 +1138,9 @@ func HandleContractSettingsReactions(client dc.Client, e *dc.ComponentEvent) {
 	} else if originalPlayStyle == ContractPlaystyleLeaderboard && contract.PlayStyle != ContractPlaystyleLeaderboard {
 		// If the play style changed from leaderboard to something else, ensure Boost list style
 		contract.Style &= ^ContractFlagBanker
+		contract.Style &= ^ContractFlagAwayWatch
 		contract.Style |= ContractFlagFastrun
+		stopAwayWatch(contract.ContractHash)
 		redrawSignup = true
 		redrawSettings = true
 	}
