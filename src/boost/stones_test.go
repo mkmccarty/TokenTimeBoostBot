@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mkmccarty/TokenTimeBoostBot/src/dc/dctest"
 	"github.com/mkmccarty/TokenTimeBoostBot/src/ei"
 	"google.golang.org/protobuf/proto"
 )
@@ -403,5 +404,32 @@ func TestRenderCoopStatusStones_PartialAndFullHabsWithColleggtibles(t *testing.T
 	}
 	if row := findTableRow(detailsOut, "PrivateFarm"); !strings.Contains(row, "4.906") || !strings.Contains(row, "5.055") {
 		t.Errorf("PrivateFarm details expected LR 4.906 and SR 5.055, got: %s", row)
+	}
+}
+
+func TestHandleStonesPage_CloseClearsComponentsAndCache(t *testing.T) {
+	uuidStr := "test-stones-close-uuid"
+	stonesCacheMutex.Lock()
+	stonesCacheMap[uuidStr] = stonesCache{uuidStr: uuidStr}
+	stonesCacheMutex.Unlock()
+
+	event := dctest.ComponentButtonEvent("fd_stones#" + uuidStr + "#close")
+	HandleStonesPage(nil, event)
+
+	stonesCacheMutex.Lock()
+	_, stillExists := stonesCacheMap[uuidStr]
+	stonesCacheMutex.Unlock()
+	if stillExists {
+		t.Errorf("expected stones cache entry %q to be deleted on close", uuidStr)
+	}
+
+	if event.LastResponse == nil {
+		t.Fatalf("expected Close button to send a message update response, got nil")
+	}
+	if !event.LastResponse.ClearComponents {
+		t.Errorf("expected Close response to set ClearComponents=true")
+	}
+	if !event.LastResponse.ComponentsV1 {
+		t.Errorf("expected Close response to set ComponentsV1=true")
 	}
 }

@@ -265,6 +265,15 @@ func HandleStonesPage(client dc.Client, e *dc.ComponentEvent) {
 		stonesCacheMutex.Lock()
 		delete(stonesCacheMap, reaction[1])
 		stonesCacheMutex.Unlock()
+
+		if err := e.Update(dc.Message{
+			Content:         e.MessageContent(),
+			ComponentsV1:    true,
+			ClearComponents: true,
+		}); err != nil {
+			log.Println(err)
+		}
+		return
 	}
 
 	err := e.DeferUpdate()
@@ -280,9 +289,6 @@ func HandleStonesPage(client dc.Client, e *dc.ComponentEvent) {
 	}
 	if len(reaction) == 3 && reaction[2] == "toggle" {
 		toggle = true
-	}
-	if len(reaction) == 3 && reaction[2] == "close" {
-		return
 	}
 
 	sendStonesPage(client, e, false, reaction[1], refresh, links, toggle)
