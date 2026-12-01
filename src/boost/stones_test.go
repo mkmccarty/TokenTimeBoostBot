@@ -200,10 +200,10 @@ func TestRenderCoopStatusStones_PartialAndFullHabsWithColleggtibles(t *testing.T
 	// Ensure research definitions exist for hab capacity / lay rate / shipping rate calculations.
 	origResearches := ei.EggIncResearchesMap
 	ei.EggIncResearchesMap = map[string]ei.EggResearches{
-		"comfy_nests":       {ID: "comfy_nests", Levels: 50, PerLevel: 0.10},
-		"epic_egg_laying":   {ID: "epic_egg_laying", Levels: 20, PerLevel: 0.05},
-		"leafsprings":       {ID: "leafsprings", Levels: 30, PerLevel: 0.05},
-		"hab_capacity1":     {ID: "hab_capacity1", Levels: 8, PerLevel: 0.05},
+		"comfy_nests":        {ID: "comfy_nests", Levels: 50, PerLevel: 0.10},
+		"epic_egg_laying":    {ID: "epic_egg_laying", Levels: 20, PerLevel: 0.05},
+		"leafsprings":        {ID: "leafsprings", Levels: 30, PerLevel: 0.05},
+		"hab_capacity1":      {ID: "hab_capacity1", Levels: 8, PerLevel: 0.05},
 		"wormhole_dampening": {ID: "wormhole_dampening", Levels: 25, PerLevel: 0.02},
 	}
 	defer func() { ei.EggIncResearchesMap = origResearches }()
