@@ -1,10 +1,12 @@
 package watch
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/mkmccarty/TokenTimeBoostBot/src/dc"
 	"github.com/mkmccarty/TokenTimeBoostBot/src/dc/dctest"
 	"github.com/mkmccarty/TokenTimeBoostBot/src/farmerstate"
 )
@@ -138,4 +140,242 @@ func TestWatchActAs(t *testing.T) {
 	farmerstate.DeleteUserWatches(altUser)
 	_ = farmerstate.ClearActAsSwitch(mainUser, channelID)
 	_ = farmerstate.RemoveActAsLink(mainUser, altUser)
+}
+
+func TestWatchStatusShowsSiloAndContractWatches(t *testing.T) {
+	origVirtueFile := virtueSiloWatchesFile
+	origContractSiloFile := contractSiloWatchesFile
+	origContractCompFile := contractCompletionWatchesFile
+	tmpDir := t.TempDir()
+	virtueSiloWatchesFile = filepath.Join(tmpDir, "virtue_silo_watches.json")
+	contractSiloWatchesFile = filepath.Join(tmpDir, "contract_silo_watches.json")
+	contractCompletionWatchesFile = filepath.Join(tmpDir, "contract_completion_watches.json")
+	t.Cleanup(func() {
+		virtueSiloWatchesFile = origVirtueFile
+		contractSiloWatchesFile = origContractSiloFile
+		contractCompletionWatchesFile = origContractCompFile
+	})
+
+	userID := "100000000000000210"
+	farmerstate.DeleteUserWatches(userID)
+	t.Cleanup(func() {
+		farmerstate.DeleteUserWatches(userID)
+	})
+
+	nextCheck := time.Now().Add(2 * time.Hour).Unix()
+	// Quiet hours +4 to +14 EST => 13:00 to 23:00 America/Los_Angeles
+	startTOD := int64(eggStandardHour(4) * 3600)
+	endTOD := int64(eggStandardHour(14) * 3600)
+
+	upsertVirtueSiloWatch(virtueSiloWatch{
+		UserID:        userID,
+		NotifyUserID:  userID,
+		OffsetSeconds: 1800,
+		NextCheckAt:   nextCheck,
+		QuietHoursSet: true,
+		QuietStartTOD: startTOD,
+		QuietEndTOD:   endTOD,
+	})
+	upsertContractSiloWatch(contractSiloWatch{
+		UserID:        userID,
+		NotifyUserID:  userID,
+		ContractID:    "test-contract-1",
+		CoopID:        "coop-alpha",
+		OffsetSeconds: 900,
+		NextCheckAt:   nextCheck,
+		QuietHoursSet: true,
+		QuietStartTOD: startTOD,
+		QuietEndTOD:   endTOD,
+	})
+	upsertContractCompletionWatch(contractCompletionWatch{
+		UserID:        userID,
+		NotifyUserID:  userID,
+		ContractID:    "test-contract-2",
+		CoopID:        "coop-beta",
+		OffsetSeconds: 3600,
+		NextCheckAt:   nextCheck,
+		QuietHoursSet: false,
+	})
+
+	// 1. User has ONLY timer watches (no regular watches).
+	statusEv := dctest.SubcommandEventWithUser("watch", "status", userID)
+	HandleWatch(statusEv)
+	if len(statusEv.Followups) == 0 {
+		t.Fatalf("expected followup from /watch status")
+	}
+	content := statusEv.Followups[len(statusEv.Followups)-1].Content
+	for _, want := range []string{
+		"Active Silo & Contract Watches",
+		"Virtue Silos",
+		"30m before",
+		"Contract Silos",
+		"test-contract-1/coop-alpha",
+		"15m before",
+		"+4 to +14 EST",
+		"Contract Completion",
+		"test-contract-2/coop-beta",
+		"1h before",
+		"Quiet: None",
+		"notify 15m before quiet hours start",
+	} {
+		if !strings.Contains(content, want) {
+			t.Errorf("expected /watch status output to contain %q, got:\n%s", want, content)
+		}
+	}
+
+	// 2. User also has a regular contract watch -> both sections appear together.
+	farmerstate.AddWatch(userID, WatchTypeContract, "test-c-status")
+	statusEv2 := dctest.SubcommandEventWithUser("watch", "status", userID)
+	HandleWatch(statusEv2)
+	if len(statusEv2.Followups) == 0 {
+		t.Fatalf("expected followup from /watch status with combined watches")
+	}
+	content2 := statusEv2.Followups[len(statusEv2.Followups)-1].Content
+	timerIdx := strings.Index(content2, "Active Silo & Contract Watches")
+	regularIdx := strings.Index(content2, "test-c-status")
+	if timerIdx == -1 || regularIdx == -1 || timerIdx > regularIdx {
+		t.Errorf("expected Active Silo & Contract Watches to appear before regular watches, got:\n%s", content2)
+	}
+}
+
+func TestWatchStatusQuietHoursEditFlow(t *testing.T) {
+	origVirtueFile := virtueSiloWatchesFile
+	origContractSiloFile := contractSiloWatchesFile
+	origContractCompFile := contractCompletionWatchesFile
+	tmpDir := t.TempDir()
+	virtueSiloWatchesFile = filepath.Join(tmpDir, "virtue_silo_watches.json")
+	contractSiloWatchesFile = filepath.Join(tmpDir, "contract_silo_watches.json")
+	contractCompletionWatchesFile = filepath.Join(tmpDir, "contract_completion_watches.json")
+	t.Cleanup(func() {
+		virtueSiloMu.Lock()
+		for k, tm := range virtueSiloTimers {
+			tm.Stop()
+			delete(virtueSiloTimers, k)
+		}
+		virtueSiloMu.Unlock()
+		contractSiloMu.Lock()
+		for k, tm := range contractSiloTimers {
+			tm.Stop()
+			delete(contractSiloTimers, k)
+		}
+		contractSiloMu.Unlock()
+		contractCompletionMu.Lock()
+		for k, tm := range contractCompletionTimers {
+			tm.Stop()
+			delete(contractCompletionTimers, k)
+		}
+		contractCompletionMu.Unlock()
+
+		virtueSiloWatchesFile = origVirtueFile
+		contractSiloWatchesFile = origContractSiloFile
+		contractCompletionWatchesFile = origContractCompFile
+	})
+
+	userID := "100000000000000211"
+	strangerID := "100000000000000212"
+	farmerstate.DeleteUserWatches(userID)
+	farmerstate.SetMiscSettingString(userID, "watch_quiet_start", "")
+	farmerstate.SetMiscSettingString(userID, "watch_quiet_end", "")
+	t.Cleanup(func() {
+		farmerstate.DeleteUserWatches(userID)
+		farmerstate.SetMiscSettingString(userID, "watch_quiet_start", "")
+		farmerstate.SetMiscSettingString(userID, "watch_quiet_end", "")
+	})
+
+	nextCheck := time.Now().Add(2 * time.Hour).Unix()
+	upsertVirtueSiloWatch(virtueSiloWatch{
+		UserID:               userID,
+		NotifyUserID:         userID,
+		OffsetSeconds:        1800,
+		NextCheckAt:          nextCheck,
+		LastNotifiedNotifyAt: 12345,
+	})
+	upsertContractSiloWatch(contractSiloWatch{
+		UserID:               userID,
+		NotifyUserID:         userID,
+		ContractID:           "c-quiet",
+		CoopID:               "coop-q",
+		OffsetSeconds:        900,
+		NextCheckAt:          nextCheck,
+		LastNotifiedNotifyAt: 12345,
+	})
+	upsertContractCompletionWatch(contractCompletionWatch{
+		UserID:        userID,
+		NotifyUserID:  userID,
+		ContractID:    "c-quiet",
+		CoopID:        "coop-q",
+		OffsetSeconds: 3600,
+		NextCheckAt:   nextCheck,
+	})
+
+	// 1. /watch status includes the Quiet Hours button even with only timer watches.
+	statusEv := dctest.SubcommandEventWithUser("watch", "status", userID)
+	HandleWatch(statusEv)
+	lastMsg := statusEv.Followups[len(statusEv.Followups)-1]
+	if len(lastMsg.Components) == 0 {
+		t.Fatalf("expected Quiet Hours button row on /watch status")
+	}
+	row := lastMsg.Components[0].(dc.ActionRow)
+	quietBtn := row.Components[0].(dc.Button)
+	if quietBtn.CustomID != "watch-quiet-open#"+userID {
+		t.Fatalf("unexpected Quiet Hours button CustomID: %s", quietBtn.CustomID)
+	}
+
+	// 2. Unauthorized user cannot open quiet hours editor.
+	unauthEv := dctest.ComponentButtonEventWithUser(quietBtn.CustomID, strangerID)
+	HandleWatchQuietOpen(unauthEv)
+	if unauthEv.LastResponse == nil || !strings.Contains(unauthEv.LastResponse.Content, "only manage your own") {
+		t.Fatalf("expected unauthorized rejection, got %+v", unauthEv.LastResponse)
+	}
+
+	// 3. Owner opens Quiet Hours editor, selects +5 to +13, and clicks Save.
+	openEv := dctest.ComponentButtonEventWithUser(quietBtn.CustomID, userID)
+	HandleWatchQuietOpen(openEv)
+	if openEv.LastResponse == nil || !openEv.LastResponse.Ephemeral || len(openEv.LastResponse.Components) != 4 {
+		t.Fatalf("expected ephemeral 4-component quiet hours prompt, got %+v", openEv.LastResponse)
+	}
+
+	startMenu := openEv.LastResponse.Components[1].(dc.ActionRow).Components[0].(dc.SelectMenu)
+	startEv := dctest.ComponentSelectEventWithUser(startMenu.CustomID, userID, "5")
+	HandleWatchQuietSelect(startEv)
+
+	endMenu := startEv.LastResponse.Components[2].(dc.ActionRow).Components[0].(dc.SelectMenu)
+	endEv := dctest.ComponentSelectEventWithUser(endMenu.CustomID, userID, "13")
+	HandleWatchQuietSelect(endEv)
+
+	saveBtn := endEv.LastResponse.Components[3].(dc.ActionRow).Components[0].(dc.Button)
+	saveEv := dctest.ComponentButtonEventWithUser(saveBtn.CustomID, userID)
+	HandleWatchQuietSave(saveEv)
+
+	wantStartTOD := int64(eggStandardHour(5) * 3600)
+	wantEndTOD := int64(eggStandardHour(13) * 3600)
+
+	if s, e := loadSavedQuietOffsets(userID); s != "5" || e != "13" {
+		t.Errorf("saved quiet offsets = (%q, %q), want (\"5\", \"13\")", s, e)
+	}
+	if vw := getVirtueSiloWatchForUser(userID); vw == nil || !vw.QuietHoursSet || vw.QuietStartTOD != wantStartTOD || vw.QuietEndTOD != wantEndTOD || vw.LastNotifiedNotifyAt != 0 {
+		t.Errorf("virtue silo watch not updated properly: %+v", vw)
+	}
+	if cs := getContractSiloWatchesForUser(userID); len(cs) != 1 || !cs[0].QuietHoursSet || cs[0].QuietStartTOD != wantStartTOD || cs[0].QuietEndTOD != wantEndTOD || cs[0].LastNotifiedNotifyAt != 0 {
+		t.Errorf("contract silo watch not updated properly: %+v", cs)
+	}
+	if cc := getContractCompletionWatchesForUser(userID); len(cc) != 1 || !cc[0].QuietHoursSet || cc[0].QuietStartTOD != wantStartTOD || cc[0].QuietEndTOD != wantEndTOD {
+		t.Errorf("contract completion watch not updated properly: %+v", cc)
+	}
+
+	// 4. Clearing quiet hours via Save with -1/-1 clears defaults and all active watches.
+	clearSaveEv := dctest.ComponentButtonEventWithUser("watch-quiet-save#"+userID+"#-1#-1", userID)
+	HandleWatchQuietSave(clearSaveEv)
+	if s, e := loadSavedQuietOffsets(userID); s != "unset" || e != "unset" {
+		t.Errorf("expected cleared quiet offsets, got (%q, %q)", s, e)
+	}
+	if vw := getVirtueSiloWatchForUser(userID); vw == nil || vw.QuietHoursSet {
+		t.Errorf("expected virtue silo watch quiet hours cleared, got %+v", vw)
+	}
+	if cs := getContractSiloWatchesForUser(userID); len(cs) != 1 || cs[0].QuietHoursSet {
+		t.Errorf("expected contract silo watch quiet hours cleared, got %+v", cs)
+	}
+	if cc := getContractCompletionWatchesForUser(userID); len(cc) != 1 || cc[0].QuietHoursSet {
+		t.Errorf("expected contract completion watch quiet hours cleared, got %+v", cc)
+	}
 }

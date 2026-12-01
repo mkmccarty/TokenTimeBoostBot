@@ -429,14 +429,38 @@ func HandleVirtueSilosCancel(e *dc.ComponentEvent) {
 
 // HasVirtueSiloWatch reports whether userID currently has an active virtue silo watch.
 func HasVirtueSiloWatch(userID string) bool {
+	return getVirtueSiloWatchForUser(userID) != nil
+}
+
+func getVirtueSiloWatchForUser(userID string) *virtueSiloWatch {
 	virtueSiloMu.Lock()
 	defer virtueSiloMu.Unlock()
 	for _, item := range loadVirtueSiloWatchesLocked() {
 		if item.UserID == userID {
-			return true
+			c := item
+			return &c
 		}
 	}
-	return false
+	return nil
+}
+
+func updateVirtueSiloWatchQuietHours(userID string, quietSet bool, startTOD, endTOD int64) int {
+	rec := getVirtueSiloWatchForUser(userID)
+	if rec == nil {
+		return 0
+	}
+	rec.QuietHoursSet = quietSet
+	if quietSet {
+		rec.QuietStartTOD = startTOD
+		rec.QuietEndTOD = endTOD
+	} else {
+		rec.QuietStartTOD = 0
+		rec.QuietEndTOD = 0
+	}
+	rec.LastNotifiedNotifyAt = 0
+	rec.NextCheckAt = time.Now().Add(time.Second).Unix()
+	scheduleVirtueSiloTimer(*rec)
+	return 1
 }
 
 // HandleVirtueSilosClear handles the clear confirmation button for /virtue Silo Watch.

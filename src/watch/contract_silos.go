@@ -95,6 +95,40 @@ func loadContractSiloWatchesLocked() []contractSiloWatch {
 	return list
 }
 
+func getContractSiloWatchesForUser(userID string) []contractSiloWatch {
+	contractSiloMu.Lock()
+	defer contractSiloMu.Unlock()
+	var result []contractSiloWatch
+	for _, item := range loadContractSiloWatchesLocked() {
+		if item.UserID == userID {
+			result = append(result, item)
+		}
+	}
+	return result
+}
+
+func updateContractSiloWatchesQuietHours(userID string, quietSet bool, startTOD, endTOD int64) int {
+	matches := getContractSiloWatchesForUser(userID)
+	if len(matches) == 0 {
+		return 0
+	}
+	nextCheck := time.Now().Add(time.Second).Unix()
+	for _, rec := range matches {
+		rec.QuietHoursSet = quietSet
+		if quietSet {
+			rec.QuietStartTOD = startTOD
+			rec.QuietEndTOD = endTOD
+		} else {
+			rec.QuietStartTOD = 0
+			rec.QuietEndTOD = 0
+		}
+		rec.LastNotifiedNotifyAt = 0
+		rec.NextCheckAt = nextCheck
+		scheduleContractSiloTimer(rec)
+	}
+	return len(matches)
+}
+
 func saveContractSiloWatchesLocked(list []contractSiloWatch) {
 	data, err := json.MarshalIndent(list, "", "  ")
 	if err != nil {
