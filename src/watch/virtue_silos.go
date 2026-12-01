@@ -444,10 +444,13 @@ func getVirtueSiloWatchForUser(userID string) *virtueSiloWatch {
 	return nil
 }
 
-func updateVirtueSiloWatchQuietHours(userID string, quietSet bool, startTOD, endTOD int64) int {
+func updateVirtueSiloWatchSettings(userID string, offsetSec int64, quietSet bool, startTOD, endTOD int64) int {
 	rec := getVirtueSiloWatchForUser(userID)
 	if rec == nil {
 		return 0
+	}
+	if offsetSec > 0 {
+		rec.OffsetSeconds = offsetSec
 	}
 	rec.QuietHoursSet = quietSet
 	if quietSet {

@@ -328,22 +328,26 @@ func TestWatchStatusQuietHoursEditFlow(t *testing.T) {
 		t.Fatalf("expected unauthorized rejection, got %+v", unauthEv.LastResponse)
 	}
 
-	// 3. Owner opens Quiet Hours editor, selects +5 to +13, and clicks Save.
+	// 3. Owner opens Quiet Hours editor, selects 10m offset (600s) and +5 to +13, and clicks Save.
 	openEv := dctest.ComponentButtonEventWithUser(quietBtn.CustomID, userID)
 	HandleWatchQuietOpen(openEv)
-	if openEv.LastResponse == nil || !openEv.LastResponse.Ephemeral || len(openEv.LastResponse.Components) != 4 {
-		t.Fatalf("expected ephemeral 4-component quiet hours prompt, got %+v", openEv.LastResponse)
+	if openEv.LastResponse == nil || !openEv.LastResponse.Ephemeral || len(openEv.LastResponse.Components) != 5 {
+		t.Fatalf("expected ephemeral 5-component quiet hours prompt, got %+v", openEv.LastResponse)
 	}
 
-	startMenu := openEv.LastResponse.Components[1].(dc.ActionRow).Components[0].(dc.SelectMenu)
+	offsetMenu := openEv.LastResponse.Components[1].(dc.ActionRow).Components[0].(dc.SelectMenu)
+	offsetEv := dctest.ComponentSelectEventWithUser(offsetMenu.CustomID, userID, "600")
+	HandleWatchQuietSelect(offsetEv)
+
+	startMenu := offsetEv.LastResponse.Components[2].(dc.ActionRow).Components[0].(dc.SelectMenu)
 	startEv := dctest.ComponentSelectEventWithUser(startMenu.CustomID, userID, "5")
 	HandleWatchQuietSelect(startEv)
 
-	endMenu := startEv.LastResponse.Components[2].(dc.ActionRow).Components[0].(dc.SelectMenu)
+	endMenu := startEv.LastResponse.Components[3].(dc.ActionRow).Components[0].(dc.SelectMenu)
 	endEv := dctest.ComponentSelectEventWithUser(endMenu.CustomID, userID, "13")
 	HandleWatchQuietSelect(endEv)
 
-	saveBtn := endEv.LastResponse.Components[3].(dc.ActionRow).Components[0].(dc.Button)
+	saveBtn := endEv.LastResponse.Components[4].(dc.ActionRow).Components[0].(dc.Button)
 	saveEv := dctest.ComponentButtonEventWithUser(saveBtn.CustomID, userID)
 	HandleWatchQuietSave(saveEv)
 
@@ -353,29 +357,29 @@ func TestWatchStatusQuietHoursEditFlow(t *testing.T) {
 	if s, e := loadSavedQuietOffsets(userID); s != "5" || e != "13" {
 		t.Errorf("saved quiet offsets = (%q, %q), want (\"5\", \"13\")", s, e)
 	}
-	if vw := getVirtueSiloWatchForUser(userID); vw == nil || !vw.QuietHoursSet || vw.QuietStartTOD != wantStartTOD || vw.QuietEndTOD != wantEndTOD || vw.LastNotifiedNotifyAt != 0 {
+	if vw := getVirtueSiloWatchForUser(userID); vw == nil || vw.OffsetSeconds != 600 || !vw.QuietHoursSet || vw.QuietStartTOD != wantStartTOD || vw.QuietEndTOD != wantEndTOD || vw.LastNotifiedNotifyAt != 0 {
 		t.Errorf("virtue silo watch not updated properly: %+v", vw)
 	}
-	if cs := getContractSiloWatchesForUser(userID); len(cs) != 1 || !cs[0].QuietHoursSet || cs[0].QuietStartTOD != wantStartTOD || cs[0].QuietEndTOD != wantEndTOD || cs[0].LastNotifiedNotifyAt != 0 {
+	if cs := getContractSiloWatchesForUser(userID); len(cs) != 1 || cs[0].OffsetSeconds != 600 || !cs[0].QuietHoursSet || cs[0].QuietStartTOD != wantStartTOD || cs[0].QuietEndTOD != wantEndTOD || cs[0].LastNotifiedNotifyAt != 0 {
 		t.Errorf("contract silo watch not updated properly: %+v", cs)
 	}
-	if cc := getContractCompletionWatchesForUser(userID); len(cc) != 1 || !cc[0].QuietHoursSet || cc[0].QuietStartTOD != wantStartTOD || cc[0].QuietEndTOD != wantEndTOD {
+	if cc := getContractCompletionWatchesForUser(userID); len(cc) != 1 || cc[0].OffsetSeconds != 600 || !cc[0].QuietHoursSet || cc[0].QuietStartTOD != wantStartTOD || cc[0].QuietEndTOD != wantEndTOD {
 		t.Errorf("contract completion watch not updated properly: %+v", cc)
 	}
 
 	// 4. Clearing quiet hours via Save with -1/-1 clears defaults and all active watches.
-	clearSaveEv := dctest.ComponentButtonEventWithUser("watch-quiet-save#"+userID+"#-1#-1", userID)
+	clearSaveEv := dctest.ComponentButtonEventWithUser("watch-quiet-save#"+userID+"#900#-1#-1", userID)
 	HandleWatchQuietSave(clearSaveEv)
 	if s, e := loadSavedQuietOffsets(userID); s != "unset" || e != "unset" {
 		t.Errorf("expected cleared quiet offsets, got (%q, %q)", s, e)
 	}
-	if vw := getVirtueSiloWatchForUser(userID); vw == nil || vw.QuietHoursSet {
-		t.Errorf("expected virtue silo watch quiet hours cleared, got %+v", vw)
+	if vw := getVirtueSiloWatchForUser(userID); vw == nil || vw.QuietHoursSet || vw.OffsetSeconds != 900 {
+		t.Errorf("expected virtue silo watch quiet hours cleared and offset 900, got %+v", vw)
 	}
-	if cs := getContractSiloWatchesForUser(userID); len(cs) != 1 || cs[0].QuietHoursSet {
-		t.Errorf("expected contract silo watch quiet hours cleared, got %+v", cs)
+	if cs := getContractSiloWatchesForUser(userID); len(cs) != 1 || cs[0].QuietHoursSet || cs[0].OffsetSeconds != 900 {
+		t.Errorf("expected contract silo watch quiet hours cleared and offset 900, got %+v", cs)
 	}
-	if cc := getContractCompletionWatchesForUser(userID); len(cc) != 1 || cc[0].QuietHoursSet {
-		t.Errorf("expected contract completion watch quiet hours cleared, got %+v", cc)
+	if cc := getContractCompletionWatchesForUser(userID); len(cc) != 1 || cc[0].QuietHoursSet || cc[0].OffsetSeconds != 900 {
+		t.Errorf("expected contract completion watch quiet hours cleared and offset 900, got %+v", cc)
 	}
 }

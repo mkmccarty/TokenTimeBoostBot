@@ -1094,7 +1094,11 @@ func HandleClear(e *dc.ComponentEvent) {
 	renderStatusPage(e, userID, 0, false)
 }
 
-func buildWatchQuietHoursPrompt(targetUserID, startVal, endVal string, refTime time.Time) []dc.LayoutComponent {
+func buildWatchQuietHoursPrompt(targetUserID string, offsetSec int64, startVal, endVal string, refTime time.Time) []dc.LayoutComponent {
+	if offsetSec <= 0 {
+		offsetSec = defaultContractSiloOffsetSec
+	}
+	offsetLabel := bottools.FmtDuration(time.Duration(offsetSec) * time.Second)
 	qStart, qEnd, startTOD, endTOD, quietValid := resolveQuietWindowFromOffsets(startVal, endVal, refTime)
 
 	quietText := "\n\n**Quiet Hours:** None (select Start and End offsets below to avoid notifications during quiet hours, or choose **None** to clear)."
@@ -1116,20 +1120,31 @@ func buildWatchQuietHoursPrompt(targetUserID, startVal, endVal string, refTime t
 		}
 	}
 
-	saveCustomID := fmt.Sprintf("watch-quiet-save#%s#-1#-1", targetUserID)
+	saveCustomID := fmt.Sprintf("watch-quiet-save#%s#%d#-1#-1", targetUserID, offsetSec)
 	if quietValid {
-		saveCustomID = fmt.Sprintf("watch-quiet-save#%s#%d#%d", targetUserID, startTOD, endTOD)
+		saveCustomID = fmt.Sprintf("watch-quiet-save#%s#%d#%d#%d", targetUserID, offsetSec, startTOD, endTOD)
 	}
 
 	minValues := 1
 	return []dc.LayoutComponent{
 		dc.TextDisplay{
-			Content: "Configure your **Quiet Hours** for silo and contract completion watches. Watches that would normally fire during quiet hours will notify 15m before quiet hours start. Saving updates your default and all currently active silo & contract completion watches." + quietText,
+			Content: fmt.Sprintf("Configure your **Notification Offset (%s)** and **Quiet Hours** for silo and contract completion watches. Watches that would normally fire during quiet hours will notify 15m before quiet hours start. Saving updates your defaults and all currently active silo & contract completion watches.", offsetLabel) + quietText,
 		},
 		dc.ActionRow{
 			Components: []dc.InteractiveComponent{
 				dc.SelectMenu{
-					CustomID:    fmt.Sprintf("watch-quiet-start#%s#%s#%s#%d", targetUserID, startVal, endVal, refTime.Unix()),
+					CustomID:    fmt.Sprintf("watch-quiet-offset#%s#%d#%s#%s#%d", targetUserID, offsetSec, startVal, endVal, refTime.Unix()),
+					Placeholder: "Notification Offset",
+					MinValues:   &minValues,
+					MaxValues:   1,
+					Options:     buildContractSiloOffsetOptions(offsetSec),
+				},
+			},
+		},
+		dc.ActionRow{
+			Components: []dc.InteractiveComponent{
+				dc.SelectMenu{
+					CustomID:    fmt.Sprintf("watch-quiet-start#%s#%d#%s#%s#%d", targetUserID, offsetSec, startVal, endVal, refTime.Unix()),
 					Placeholder: "Quiet Start Offset (Egg Standard Time)",
 					MinValues:   &minValues,
 					MaxValues:   1,
@@ -1140,7 +1155,7 @@ func buildWatchQuietHoursPrompt(targetUserID, startVal, endVal string, refTime t
 		dc.ActionRow{
 			Components: []dc.InteractiveComponent{
 				dc.SelectMenu{
-					CustomID:    fmt.Sprintf("watch-quiet-end#%s#%s#%s#%d", targetUserID, startVal, endVal, refTime.Unix()),
+					CustomID:    fmt.Sprintf("watch-quiet-end#%s#%d#%s#%s#%d", targetUserID, offsetSec, startVal, endVal, refTime.Unix()),
 					Placeholder: "Quiet End Offset (Egg Standard Time)",
 					MinValues:   &minValues,
 					MaxValues:   1,
@@ -1165,7 +1180,7 @@ func buildWatchQuietHoursPrompt(targetUserID, startVal, endVal string, refTime t
 	}
 }
 
-// HandleWatchQuietOpen opens an ephemeral prompt to edit quiet hours from /watch status.
+// HandleWatchQuietOpen opens an ephemeral prompt to edit notification offset and quiet hours from /watch status.
 func HandleWatchQuietOpen(e *dc.ComponentEvent) {
 	parts := strings.Split(e.CustomID(), "#")
 	if len(parts) < 2 {
@@ -1181,6 +1196,7 @@ func HandleWatchQuietOpen(e *dc.ComponentEvent) {
 		return
 	}
 
+	offsetSec := loadSavedWatchOffset(targetUserID, "watch_csilos_offset", defaultContractSiloOffsetSec, buildContractSiloOffsetOptions(0))
 	startVal, endVal := loadSavedQuietOffsets(targetUserID)
 	if startVal == "unset" && endVal == "unset" {
 		if w := getVirtueSiloWatchForUser(targetUserID); w != nil && w.QuietHoursSet {
@@ -1208,21 +1224,25 @@ func HandleWatchQuietOpen(e *dc.ComponentEvent) {
 
 	_ = e.Respond(dc.Message{
 		Ephemeral:  true,
-		Components: buildWatchQuietHoursPrompt(targetUserID, startVal, endVal, time.Now()),
+		Components: buildWatchQuietHoursPrompt(targetUserID, offsetSec, startVal, endVal, time.Now()),
 	})
 }
 
-// HandleWatchQuietSelect handles start/end offset dropdown changes in the quiet hours editor.
+// HandleWatchQuietSelect handles notification offset and quiet start/end dropdown changes in the quiet hours editor.
 func HandleWatchQuietSelect(e *dc.ComponentEvent) {
 	parts := strings.Split(e.CustomID(), "#")
-	if len(parts) < 5 {
+	if len(parts) < 6 {
 		return
 	}
 	action := parts[0]
 	targetUserID := parts[1]
-	startVal := parts[2]
-	endVal := parts[3]
-	refUnix, err := strconv.ParseInt(parts[4], 10, 64)
+	offsetSec, err := strconv.ParseInt(parts[2], 10, 64)
+	if err != nil || offsetSec <= 0 {
+		offsetSec = defaultContractSiloOffsetSec
+	}
+	startVal := parts[3]
+	endVal := parts[4]
+	refUnix, err := strconv.ParseInt(parts[5], 10, 64)
 	refTime := time.Now()
 	if err == nil && refUnix > 0 {
 		refTime = time.Unix(refUnix, 0)
@@ -1238,6 +1258,10 @@ func HandleWatchQuietSelect(e *dc.ComponentEvent) {
 
 	if vals := e.Values(); len(vals) > 0 {
 		switch action {
+		case "watch-quiet-offset":
+			if sec, parseErr := strconv.ParseInt(vals[0], 10, 64); parseErr == nil && sec > 0 {
+				offsetSec = sec
+			}
 		case "watch-quiet-start":
 			startVal = vals[0]
 		case "watch-quiet-end":
@@ -1246,14 +1270,14 @@ func HandleWatchQuietSelect(e *dc.ComponentEvent) {
 	}
 
 	_ = e.Update(dc.Message{
-		Components: buildWatchQuietHoursPrompt(targetUserID, startVal, endVal, refTime),
+		Components: buildWatchQuietHoursPrompt(targetUserID, offsetSec, startVal, endVal, refTime),
 	})
 }
 
-// HandleWatchQuietSave saves the selected quiet hours as default and applies them to all active watches.
+// HandleWatchQuietSave saves the selected notification offset and quiet hours as defaults and applies them to all active watches.
 func HandleWatchQuietSave(e *dc.ComponentEvent) {
 	parts := strings.Split(e.CustomID(), "#")
-	if len(parts) < 4 {
+	if len(parts) < 5 {
 		return
 	}
 	targetUserID := parts[1]
@@ -1266,27 +1290,33 @@ func HandleWatchQuietSave(e *dc.ComponentEvent) {
 		return
 	}
 
-	startTOD, errS := strconv.ParseInt(parts[2], 10, 64)
-	endTOD, errE := strconv.ParseInt(parts[3], 10, 64)
+	offsetSec, errO := strconv.ParseInt(parts[2], 10, 64)
+	if errO != nil || offsetSec <= 0 {
+		offsetSec = defaultContractSiloOffsetSec
+	}
+	startTOD, errS := strconv.ParseInt(parts[3], 10, 64)
+	endTOD, errE := strconv.ParseInt(parts[4], 10, 64)
 	quietValid := errS == nil && errE == nil && startTOD >= 0 && startTOD < 86400 && endTOD >= 0 && endTOD < 86400 && startTOD != endTOD
 
+	farmerstate.SetMiscSettingString(targetUserID, "watch_csilos_offset", strconv.FormatInt(offsetSec, 10))
 	if quietValid {
 		saveQuietOffsets(targetUserID, quietOffsetFromTOD(startTOD), quietOffsetFromTOD(endTOD))
 	} else {
 		saveQuietOffsets(targetUserID, "unset", "unset")
 	}
 
-	updated := updateVirtueSiloWatchQuietHours(targetUserID, quietValid, startTOD, endTOD)
-	updated += updateContractSiloWatchesQuietHours(targetUserID, quietValid, startTOD, endTOD)
-	updated += updateContractCompletionWatchesQuietHours(targetUserID, quietValid, startTOD, endTOD)
+	updated := updateVirtueSiloWatchSettings(targetUserID, offsetSec, quietValid, startTOD, endTOD)
+	updated += updateContractSiloWatchesSettings(targetUserID, offsetSec, quietValid, startTOD, endTOD)
+	updated += updateContractCompletionWatchesSettings(targetUserID, offsetSec, quietValid, startTOD, endTOD)
 
+	offsetLabel := bottools.FmtDuration(time.Duration(offsetSec) * time.Second)
 	var confirmMsg string
 	if quietValid {
 		qStart, qEnd := nextQuietWindow(time.Now(), startTOD, endTOD)
-		confirmMsg = fmt.Sprintf("✅ **Saved:** Quiet hours set to <t:%d:t>–<t:%d:t> (+%s to +%s EST).",
-			qStart.Unix(), qEnd.Unix(), quietOffsetFromTOD(startTOD), quietOffsetFromTOD(endTOD))
+		confirmMsg = fmt.Sprintf("✅ **Saved:** Notification offset set to **%s**, quiet hours set to <t:%d:t>–<t:%d:t> (+%s to +%s EST).",
+			offsetLabel, qStart.Unix(), qEnd.Unix(), quietOffsetFromTOD(startTOD), quietOffsetFromTOD(endTOD))
 	} else {
-		confirmMsg = "✅ **Saved:** Quiet hours cleared."
+		confirmMsg = fmt.Sprintf("✅ **Saved:** Notification offset set to **%s**, quiet hours cleared.", offsetLabel)
 	}
 	if updated == 1 {
 		confirmMsg += " Updated 1 active watch."

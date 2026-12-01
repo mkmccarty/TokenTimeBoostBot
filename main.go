@@ -366,6 +366,7 @@ var (
 		"watch-toggle-ultra":      watch.HandleToggleUltra,
 		"watch-clear-confirm":     watch.HandleClearConfirm,
 		"watch-quiet-open":        watch.HandleWatchQuietOpen,
+		"watch-quiet-offset":      watch.HandleWatchQuietSelect,
 		"watch-quiet-start":       watch.HandleWatchQuietSelect,
 		"watch-quiet-end":         watch.HandleWatchQuietSelect,
 		"watch-quiet-save":        watch.HandleWatchQuietSave,
