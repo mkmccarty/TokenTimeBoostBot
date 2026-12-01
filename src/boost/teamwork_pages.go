@@ -202,27 +202,30 @@ func HandleTeamworkPage(e *dc.ComponentEvent) {
 	toggle := false
 	reaction := strings.Split(e.CustomID(), "#")
 
+	if len(reaction) == 3 && reaction[2] == "close" {
+		delete(teamworkCacheMap, reaction[1])
+		if err := e.Update(dc.Message{
+			Ephemeral:  e.MessageIsEphemeral(),
+			Components: e.MessageComponentsWithoutActionRows(),
+		}); err != nil {
+			log.Println(err)
+		}
+		return
+	}
+
 	err := e.DeferUpdate()
 	if err != nil {
 		log.Println(err)
 		return
 	}
 
-	drawButtons := true
 	if len(reaction) == 3 && reaction[2] == "refresh" {
 		refresh = true
 	}
 	if len(reaction) == 3 && reaction[2] == "toggle" {
 		toggle = true
 	}
-	if len(reaction) == 3 && reaction[2] == "close" {
-		drawButtons = false
-	}
-	sendTeamworkPage(e, false, reaction[1], refresh, toggle, drawButtons)
-
-	if !drawButtons {
-		delete(teamworkCacheMap, reaction[1])
-	}
+	sendTeamworkPage(e, false, reaction[1], refresh, toggle, true)
 }
 
 // getTeamworkComponents returns the components for the token value
