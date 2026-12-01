@@ -566,8 +566,8 @@ func buildContractSilosPrompt(token string, st *contractSiloPromptState) []dc.La
 	if !st.SiloExpiry.IsZero() {
 		notifyAt, normalNotifyAt, adjusted := calculateVirtueSiloNotifyAt(st.SiloExpiry, offsetSec, quietValid, startTOD, endTOD)
 		if adjusted {
-			exampleText = fmt.Sprintf("\n\nBased on your last sync, your silos expire <t:%d:R> (<t:%d:t>). Since a normal **%s** watch (<t:%d:t>) falls within your quiet hours, we would set your silo watch 15m before quiet hours at <t:%d:t> (<t:%d:R>).",
-				st.SiloExpiry.Unix(), st.SiloExpiry.Unix(), offsetLabel, normalNotifyAt.Unix(), notifyAt.Unix(), notifyAt.Unix())
+			exampleText = fmt.Sprintf("\n\nBased on your last sync, your silos expire <t:%d:R> (<t:%d:t>). Since a normal **%s** watch (<t:%d:t>) falls within your quiet hours, we would set your silo watch %s before quiet hours at <t:%d:t> (<t:%d:R>).",
+				st.SiloExpiry.Unix(), st.SiloExpiry.Unix(), offsetLabel, normalNotifyAt.Unix(), offsetLabel, notifyAt.Unix(), notifyAt.Unix())
 		} else {
 			exampleText = fmt.Sprintf("\n\nBased on your last sync, your silos expire <t:%d:R> (<t:%d:t>), so you would be notified around <t:%d:t> (<t:%d:R>).",
 				st.SiloExpiry.Unix(), st.SiloExpiry.Unix(), notifyAt.Unix(), notifyAt.Unix())
@@ -901,12 +901,13 @@ func HandleContractSilosConfirm(client dc.Client, e *dc.ComponentEvent) {
 	}
 	scheduleContractSiloTimer(rec)
 
+	offsetLabel := bottools.FmtDuration(time.Duration(offsetSec) * time.Second)
 	confirmMsg := fmt.Sprintf("✅ **Confirmed:** %s Contract silo watch enabled for **%s/%s** (**%s** before your silos run out).",
-		ei.GetBotEmojiMarkdown("silo"), st.ContractID, st.CoopID, bottools.FmtDuration(time.Duration(offsetSec)*time.Second))
+		ei.GetBotEmojiMarkdown("silo"), st.ContractID, st.CoopID, offsetLabel)
 	if rec.QuietHoursSet {
 		qStart, qEnd := nextQuietWindow(time.Now(), rec.QuietStartTOD, rec.QuietEndTOD)
-		confirmMsg += fmt.Sprintf(" Quiet hours set to <t:%d:t>–<t:%d:t> (will notify 15m before quiet hours if a watch falls inside).",
-			qStart.Unix(), qEnd.Unix())
+		confirmMsg += fmt.Sprintf(" Quiet hours set to <t:%d:t>–<t:%d:t> (will notify %s before quiet hours if a watch falls inside).",
+			qStart.Unix(), qEnd.Unix(), offsetLabel)
 	}
 
 	kept := e.MessageComponentsWithoutActionRows()

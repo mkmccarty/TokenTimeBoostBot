@@ -216,7 +216,7 @@ func TestWatchStatusShowsSiloAndContractWatches(t *testing.T) {
 		"test-contract-2/coop-beta",
 		"1h before",
 		"Quiet: None",
-		"notify 15m before quiet hours start",
+		"notify before quiet hours start using their configured offset",
 	} {
 		if !strings.Contains(content, want) {
 			t.Errorf("expected /watch status output to contain %q, got:\n%s", want, content)
@@ -336,6 +336,11 @@ func TestWatchStatusQuietHoursEditFlow(t *testing.T) {
 	}
 
 	offsetMenu := openEv.LastResponse.Components[1].(dc.ActionRow).Components[0].(dc.SelectMenu)
+	for _, opt := range offsetMenu.Options {
+		if strings.Contains(opt.Description, "silos run out") {
+			t.Errorf("offset option description should apply to both silos and contracts, got: %q", opt.Description)
+		}
+	}
 	offsetEv := dctest.ComponentSelectEventWithUser(offsetMenu.CustomID, userID, "600")
 	HandleWatchQuietSelect(offsetEv)
 
