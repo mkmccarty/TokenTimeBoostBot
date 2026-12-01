@@ -10,6 +10,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -380,6 +381,7 @@ type srSimPlayer struct {
 	// Lay-rate artifacts in new site order: [0]=Defl, [1]=Metro, [2]=Compass, [3]=Gusset
 	artifacts  [4]srSandboxArtifact
 	beforeSwap *srBeforeSwap
+	boostPlan  srBoostPlan
 }
 
 func (p *srSimPlayer) updateChickens() {
@@ -811,6 +813,496 @@ func srCalcRate(playerIndex int, chickens float64, players []*srSimPlayer) {
 	p.numQuant = numQuant
 }
 
+type srBoostStage struct {
+	spent int
+	mult  float64
+}
+
+type srBoostPlan struct {
+	stages []srBoostStage
+	next   int
+}
+
+func (p *srSimPlayer) boostDone() bool {
+	return p.boostPlan.next >= len(p.boostPlan.stages)
+}
+
+func (p *srSimPlayer) nextStageCost() int {
+	next := p.boostPlan.next
+	prev := 0
+	if next > 0 {
+		prev = p.boostPlan.stages[next-1].spent
+	}
+	return p.boostPlan.stages[next].spent - prev
+}
+
+func srBoostStages(player *srSimPlayer, staged bool) []srBoostStage {
+	total := player.tokens
+	mirror := 0
+	if player.needsMirror {
+		if total < 1 {
+			mirror = total
+		} else {
+			mirror = 1
+		}
+	}
+	boostTokens := total - mirror
+	var steps []int
+	switch {
+	case !staged || !(boostTokens > 0 && boostTokens <= 12):
+		steps = []int{boostTokens}
+	case boostTokens <= 2:
+		steps = []int{boostTokens}
+	case boostTokens == 3:
+		steps = []int{2, 3}
+	case boostTokens <= 7:
+		for k := 4; k <= boostTokens; k++ {
+			steps = append(steps, k)
+		}
+	case boostTokens <= 11:
+		steps = append(steps, 4)
+		for k := 8; k <= boostTokens; k++ {
+			steps = append(steps, k)
+		}
+	default: // 12
+		steps = []int{4, 12}
+	}
+	stages := make([]srBoostStage, len(steps))
+	for i, k := range steps {
+		stages[i] = srBoostStage{
+			spent: mirror + k,
+			mult:  srCalcBoostMulti(k),
+		}
+	}
+	return stages
+}
+
+func srResetBoostPlans(players []*srSimPlayer, staged bool) {
+	for _, p := range players {
+		p.boostPlan = srBoostPlan{
+			stages: srBoostStages(p, staged),
+			next:   0,
+		}
+	}
+}
+
+func srBoostCandidate(players []*srSimPlayer, isActive func(*srSimPlayer) bool) *srSimPlayer {
+	for _, p := range players {
+		if !p.boostDone() {
+			if isActive(p) {
+				return p
+			}
+			return nil
+		}
+	}
+	return nil
+}
+
+func srFireBoostStages(
+	players []*srSimPlayer,
+	state *srSimState,
+	t float64,
+	isActive func(*srSimPlayer) bool,
+	canAfford func(cost int) bool,
+	duration float64,
+	maxEvents int,
+) {
+	fired := 0
+	for fired < maxEvents {
+		player := srBoostCandidate(players, isActive)
+		if player == nil {
+			break
+		}
+		plan := &player.boostPlan
+		starting := plan.next == 0
+		if player.isSettled() {
+			plan.next = len(plan.stages)
+			if starting {
+				player.timeToBoost = duration
+				state.numberBoosting++
+				fired++
+			}
+			continue
+		}
+		cost := player.nextStageCost()
+		if !canAfford(cost) {
+			break
+		}
+		state.tokensUsed += cost
+		player.boostMulti = plan.stages[plan.next].mult
+		if starting {
+			player.timeToBoost = t
+			state.numberBoosting++
+		}
+		plan.next++
+		fired++
+	}
+	allDone := true
+	for _, p := range players {
+		if !p.boostDone() {
+			allDone = false
+			break
+		}
+	}
+	state.allBoosting = allDone
+}
+
+// srEggsOverInterval computes eggs delivered by one hatching player over dt seconds
+// matching eggsOverInterval() in scripts.js.
+func srEggsOverInterval(c0, g, maxC, k, baseShip, dt float64) float64 {
+	if dt <= 0 {
+		return 0
+	}
+	if g <= 0 || c0 >= maxC {
+		return dt * math.Min(c0*k, baseShip) / 3600.0
+	}
+
+	tFull := math.Min((maxC-c0)/g, dt)
+	tCapped := math.Inf(1)
+	if baseShip > 0 {
+		tCapped = (baseShip/k - c0) / g
+	}
+
+	if tCapped <= 0 {
+		return dt * baseShip / 3600.0
+	}
+	if tCapped >= tFull {
+		eggs := k * (c0*tFull + 0.5*g*tFull*tFull) / 3600.0
+		if tFull < dt {
+			eggs += (dt - tFull) * math.Min(maxC*k, baseShip) / 3600.0
+		}
+		return eggs
+	}
+	return k*(c0*tCapped+0.5*g*tCapped*tCapped)/3600.0 + (dt-tCapped)*baseShip/3600.0
+}
+
+// srLaySetEggsOverInterval computes eggs delivered over dt seconds by a player already on
+// the lay-rate set while still hatching (early swap), matching laySetEggsOverInterval() in scripts.js.
+func srLaySetEggsOverInterval(player *srSimPlayer, g, dt float64) float64 {
+	c0 := player.chickens
+	delivery := func(c float64) float64 {
+		return player.calcLaySetRates(c).deliveryRate
+	}
+	if dt <= 0 {
+		return 0
+	}
+	if g <= 0 {
+		return dt * delivery(c0) / 3600.0
+	}
+	c1 := c0 + g*dt
+
+	layPerChicken := player.baseELR * (1.0 + player.otherDefl/100.0)
+	shipRate := player.baseShip
+	slots := 0
+	for i := 0; i < 4; i++ {
+		a := player.artifacts[i]
+		layPerChicken *= a.elrMult
+		shipRate *= a.srMult
+		slots += a.slots
+	}
+	points := []float64{c0, c1}
+	if layPerChicken > 0 {
+		for m := -slots; m <= slots; m++ {
+			c := shipRate / layPerChicken * math.Pow(1.05, float64(m))
+			if c > c0 && c < c1 {
+				points = append(points, c)
+			}
+		}
+	}
+	sort.Float64s(points)
+	eggs := 0.0
+	for i := 1; i < len(points); i++ {
+		eggs += (points[i] - points[i-1]) / g * (delivery(points[i-1]) + delivery(points[i])) / 2.0 / 3600.0
+	}
+	return eggs
+}
+
+type srTokenArrivalTable struct {
+	numPlayers      int
+	timeToTokenGift float64
+	giftMultiplier  int
+	tokenTimer      float64
+	joinStart       float64
+	duration        float64
+	times           []float64
+	gifts           int
+	timers          int
+	joinTimers      int
+	done            bool
+}
+
+func newSRTokenArrivalTable(cfg SRSandboxConfig, numPlayers int) *srTokenArrivalTable {
+	giftMult := 1
+	if cfg.GG {
+		giftMult = 2
+	}
+	joinStart := math.Max(cfg.JoinDelaySeconds, 0)
+	return &srTokenArrivalTable{
+		numPlayers:      numPlayers,
+		timeToTokenGift: cfg.MinPerTokenGift * 60.0,
+		giftMultiplier:  giftMult,
+		tokenTimer:      cfg.TokenTimerMinutes * 60.0,
+		joinStart:       joinStart,
+		duration:        cfg.DurationSeconds,
+	}
+}
+
+func (tb *srTokenArrivalTable) arrivalTime(n int) float64 {
+	if n <= 0 {
+		return 0
+	}
+	if tb.timeToTokenGift == 0 {
+		return 0
+	}
+	if !(tb.timeToTokenGift > 0) || !(tb.tokenTimer > 0) {
+		return math.Inf(1)
+	}
+	for len(tb.times) < n && !tb.done {
+		nextGift := float64(tb.gifts+1) * tb.timeToTokenGift / float64(tb.numPlayers)
+		nextTimer := float64(tb.timers+1) * tb.tokenTimer
+		nextJoin := math.Inf(1)
+		if tb.numPlayers > 1 {
+			nextJoin = tb.joinStart + float64(tb.joinTimers+1)*tb.tokenTimer
+		}
+		t := math.Min(nextGift, math.Min(nextTimer, nextJoin))
+		if t > tb.duration {
+			tb.done = true
+			break
+		}
+		count := 0
+		if nextGift == t {
+			tb.gifts++
+			count += tb.giftMultiplier
+		}
+		if nextTimer == t {
+			tb.timers++
+			count++
+		}
+		if nextJoin == t {
+			tb.joinTimers++
+			count += tb.numPlayers - 1
+		}
+		for i := 0; i < count; i++ {
+			tb.times = append(tb.times, t)
+		}
+	}
+	if n <= len(tb.times) {
+		return tb.times[n-1]
+	}
+	return math.Inf(1)
+}
+
+// srSimUpdateRateEvent runs the event-driven simulation matching simUpdateRateEvent() in scripts.js.
+func srSimUpdateRateEvent(
+	players []*srSimPlayer,
+	cfg SRSandboxConfig,
+	state srSimState,
+	totalDeflector *float64,
+	tokenTable *srTokenArrivalTable,
+	simTime float64,
+	inJoinDelay bool,
+) srSimState {
+	earlySwap := cfg.EarlySwap
+	isActive := func(p *srSimPlayer) bool {
+		return !inJoinDelay || p.isCreator
+	}
+	hatchRate := func(p *srSimPlayer) float64 {
+		return p.ihr * 12.0 * p.boostMulti / 60.0
+	}
+	isHatching := func(p *srSimPlayer) bool {
+		return isActive(p) && !p.isSettled()
+	}
+	eggsOver := func(p *srSimPlayer, dt float64) float64 {
+		if !isHatching(p) {
+			return dt * p.deliveryRate / 3600.0
+		}
+		if p.swapped {
+			return srLaySetEggsOverInterval(p, hatchRate(p), dt)
+		}
+		return srEggsOverInterval(
+			p.chickens,
+			hatchRate(p),
+			p.maxChickens,
+			srBaseELRPerChicken*(1.0+p.otherDefl/100.0),
+			p.baseShip,
+			dt,
+		)
+	}
+	coopEggsOver := func(dt float64) float64 {
+		sum := 0.0
+		for _, p := range players {
+			if isActive(p) {
+				sum += eggsOver(p, dt)
+			}
+		}
+		return sum
+	}
+	coopEggs := func() float64 {
+		sum := 0.0
+		for _, p := range players {
+			if isActive(p) {
+				sum += p.eggsDelivered
+			}
+		}
+		return sum
+	}
+	targetChickens := func(p *srSimPlayer) float64 {
+		if earlySwap && p.chickens < p.chickensNeeded {
+			return math.Min(p.chickensNeeded, p.maxChickens)
+		}
+		return p.maxChickens
+	}
+	targetTime := func(p *srSimPlayer) float64 {
+		g := hatchRate(p)
+		if g > 0 {
+			return state.tElapsed + (targetChickens(p)-p.chickens)/g
+		}
+		return math.Inf(1)
+	}
+	sumDeflector := func() float64 {
+		sum := 0.0
+		for _, p := range players {
+			sum += p.deflectorPercent
+		}
+		return sum
+	}
+	allSettled := func() bool {
+		for _, p := range players {
+			if !p.isSettled() {
+				return false
+			}
+		}
+		return true
+	}
+
+	boostWhoCan := func() {
+		if state.allBoosting {
+			return
+		}
+		srFireBoostStages(
+			players,
+			&state,
+			state.tElapsed,
+			isActive,
+			func(cost int) bool {
+				return tokenTable.arrivalTime(state.tokensUsed+cost) <= state.tElapsed
+			},
+			cfg.DurationSeconds,
+			math.MaxInt,
+		)
+	}
+
+	advanceTo := func(tEvent float64) {
+		dt := tEvent - state.tElapsed
+		for _, p := range players {
+			if isHatching(p) {
+				target := targetChickens(p)
+				reached := targetTime(p) <= tEvent+1e-9
+				p.eggsDelivered += eggsOver(p, dt)
+				if reached {
+					p.chickens = target
+				} else {
+					p.chickens = math.Min(p.chickens+hatchRate(p)*dt, target)
+				}
+				if p.chickens >= p.maxChickens {
+					p.maxHab = true
+				}
+				if p.swapped {
+					p.applyRates(p.calcLaySetRates(p.chickens))
+				} else {
+					p.updateDeliveryRate()
+				}
+			} else {
+				p.updateEggsDelivered(dt)
+			}
+			p.updateBTV(dt, cfg.CxpToggle)
+		}
+		state.tElapsed = tEvent
+
+		swapped := true
+		for swapped {
+			swapped = false
+			for _, p := range players {
+				if !isActive(p) || p.swapped {
+					continue
+				}
+				if p.maxHab || (earlySwap && p.chickens >= p.chickensNeeded) {
+					p.swapToLaySet(state.tElapsed, cfg.DurationSeconds)
+					swapped = true
+				}
+			}
+			if !swapped {
+				break
+			}
+			*totalDeflector = sumDeflector()
+			for _, p := range players {
+				p.otherDefl = *totalDeflector - p.deflectorPercent
+			}
+			for idx, p := range players {
+				if isActive(p) {
+					srCalcRate(idx, p.chickens, players)
+					p.deliveryRate = math.Min(p.layRate, p.shipRate)
+				}
+				if isActive(p) && !p.swapped {
+					p.updateDeliveryRate()
+				}
+			}
+			if earlySwap {
+				for _, p := range players {
+					p.updateSwapTarget()
+				}
+			}
+		}
+	}
+
+	*totalDeflector = sumDeflector()
+	state.eggsDelivered = coopEggs()
+	boostWhoCan()
+	state.allMaxHabs = allSettled()
+
+	for state.eggsDelivered < cfg.TargetEggAmount && state.tElapsed < simTime && !state.allMaxHabs {
+		tEvent := simTime
+		for _, p := range players {
+			if isHatching(p) {
+				tEvent = math.Min(tEvent, targetTime(p))
+			}
+		}
+		if !state.allBoosting {
+			if cand := srBoostCandidate(players, isActive); cand != nil && !cand.isSettled() {
+				tBoost := tokenTable.arrivalTime(state.tokensUsed + cand.nextStageCost())
+				if tBoost > state.tElapsed {
+					tEvent = math.Min(tEvent, tBoost)
+				}
+			}
+		}
+
+		eggsNeeded := cfg.TargetEggAmount - state.eggsDelivered
+		if coopEggsOver(tEvent-state.tElapsed) >= eggsNeeded {
+			lo := 0.0
+			hi := tEvent - state.tElapsed
+			for i := 0; i < 52; i++ {
+				mid := (lo + hi) / 2.0
+				if coopEggsOver(mid) < eggsNeeded {
+					lo = mid
+				} else {
+					hi = mid
+				}
+			}
+			tEvent = state.tElapsed + hi
+		}
+
+		if !(tEvent > state.tElapsed) {
+			break
+		}
+		advanceTo(tEvent)
+		state.eggsDelivered = coopEggs()
+		boostWhoCan()
+		state.allMaxHabs = allSettled()
+	}
+
+	return state
+}
+
 func srSimUpdateRate(players []*srSimPlayer, cfg SRSandboxConfig, state srSimState, totalDeflector *float64, simTime float64, crtFlag bool) srSimState {
 	timeToTokenGift := cfg.MinPerTokenGift * 60.0
 	if timeToTokenGift <= 0 {
@@ -828,19 +1320,25 @@ func srSimUpdateRate(players []*srSimPlayer, cfg SRSandboxConfig, state srSimSta
 		state.eggsDelivered += p.eggsDelivered
 	}
 
+	isActive := func(p *srSimPlayer) bool {
+		return !crtFlag || p.isCreator
+	}
+
 	for state.eggsDelivered < cfg.TargetEggAmount && state.tElapsed < simTime && !state.allMaxHabs {
 		totNotMaxHabs := 0
 		*totalDeflector = 0
 		updateOtherDefl := false
 
 		for _, player := range players {
+			if !player.isSettled() {
+				totNotMaxHabs++
+			}
 			if !player.isSettled() && (!crtFlag || player.isCreator) {
 				prevChickens := player.chickens
 				player.updateChickens()
 				if cfg.EarlySwap {
 					player.capAtSwapTarget(prevChickens)
 				}
-				totNotMaxHabs++
 
 				if player.swapped {
 					player.applyRates(player.calcLaySetRates(player.chickens))
@@ -878,26 +1376,20 @@ func srSimUpdateRate(players []*srSimPlayer, cfg SRSandboxConfig, state srSimSta
 		state.allMaxHabs = totNotMaxHabs == 0
 
 		totTokens := int(math.Floor(state.tElapsed*float64(numPlayers)/timeToTokenGift) * gg)
-		totTokens += int(math.Floor(state.tElapsed/tokenTimer)) + int(math.Floor((state.tElapsed-cfg.JoinDelaySeconds)/tokenTimer))*(numPlayers-1)
+		totTokens += int(math.Floor(state.tElapsed/tokenTimer)) + int(math.Floor(math.Max(state.tElapsed-cfg.JoinDelaySeconds, 0)/tokenTimer))*(numPlayers-1)
 
 		if !state.allBoosting {
-			nextPlayer := players[state.numberBoosting]
-			if !crtFlag || nextPlayer.isCreator {
-				if nextPlayer.isSettled() {
-					nextPlayer.timeToBoost = cfg.DurationSeconds
-					state.numberBoosting++
-				} else if nextPlayer.tokens <= (totTokens - state.tokensUsed) {
-					offset := 0
-					if nextPlayer.needsMirror {
-						offset = 1
-					}
-					nextPlayer.boostMulti = srCalcBoostMulti(nextPlayer.tokens - offset)
-					state.tokensUsed += nextPlayer.tokens
-					nextPlayer.timeToBoost = state.tElapsed
-					state.numberBoosting++
-				}
-			}
-			state.allBoosting = state.numberBoosting == len(players)
+			srFireBoostStages(
+				players,
+				&state,
+				state.tElapsed,
+				isActive,
+				func(cost int) bool {
+					return cost <= totTokens-state.tokensUsed
+				},
+				cfg.DurationSeconds,
+				math.MaxInt,
+			)
 		}
 
 		state.eggsDelivered = 0
@@ -916,8 +1408,11 @@ func srSimUpdateRate(players []*srSimPlayer, cfg SRSandboxConfig, state srSimSta
 func srCheckPlayerSIAB(players []*srSimPlayer, new2p0 bool) srSIABStatus {
 	btvRateMax := 0.0
 	status := srSIABStatus{}
-	for _, p := range players {
+	for idx, p := range players {
 		if p.siabPercent > 0 {
+			if idx == 0 && p.isCreator {
+				status.creatorSIABActive = true
+			}
 			status.siabActive = true
 			p.siabActive = true
 			var deflRate, siabRate float64
@@ -1183,16 +1678,23 @@ func RunSRSandboxSimulation(cfg SRSandboxConfig) SRSandboxResults {
 			p.updateSwapTarget()
 		}
 	}
+	srResetBoostPlans(players, true)
+	tokenTable := newSRTokenArrivalTable(cfg, len(players))
 
 	if players[0].isCreator {
 		if state.tElapsed < cfg.JoinDelaySeconds {
-			state = srSimUpdateRate(players, cfg, state, &results.TotalDeflector, cfg.JoinDelaySeconds, true)
+			state = srSimUpdateRateEvent(players, cfg, state, &results.TotalDeflector, tokenTable, cfg.JoinDelaySeconds, true)
 		}
 	} else {
+		for _, p := range players {
+			if p.isCreator {
+				p.updateBTV(cfg.JoinDelaySeconds, cfg.CxpToggle)
+			}
+		}
 		state.tElapsed = cfg.JoinDelaySeconds
 	}
 
-	state = srSimUpdateRate(players, cfg, state, &results.TotalDeflector, cfg.DurationSeconds, false)
+	state = srSimUpdateRateEvent(players, cfg, state, &results.TotalDeflector, tokenTable, cfg.DurationSeconds, false)
 
 	rate := 0.0
 	for _, p := range players {
@@ -1268,7 +1770,9 @@ func RunSRSandboxSimulation(cfg SRSandboxConfig) SRSandboxResults {
 			btvRat = p.btv / results.CompletionTime
 		}
 		T := 0.0
-		if cfg.TokenToggle {
+		if p.isSink {
+			T = 2.0
+		} else if cfg.TokenToggle {
 			T = 10.0
 		}
 		if numPlayers == 1 {
@@ -1374,6 +1878,7 @@ func FormatSRSandboxDuration(sec float64) string {
 	if math.IsNaN(sec) || math.IsInf(sec, 0) || sec < 0 {
 		return "0s"
 	}
+	sec = math.Round(sec) // whole seconds first, so 59.6 s reads "1min, 0s", not "60s"
 	days := int(math.Floor(sec / 3600.0 / 24.0))
 	rem := math.Mod(sec, 3600.0*24.0)
 	hours := int(math.Floor(rem / 3600.0))
