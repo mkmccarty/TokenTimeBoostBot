@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/mkmccarty/TokenTimeBoostBot/src/boost"
+	"github.com/mkmccarty/TokenTimeBoostBot/src/bottools"
 	"github.com/mkmccarty/TokenTimeBoostBot/src/config"
 	"github.com/mkmccarty/TokenTimeBoostBot/src/dc"
 	"github.com/mkmccarty/TokenTimeBoostBot/src/ei"
@@ -509,18 +510,121 @@ func HandleWatchAutoComplete(e *dc.AutocompleteEvent) {
 	}
 }
 
+func formatWatchQuietHours(now time.Time, quietSet bool, startTOD, endTOD int64) string {
+	if !quietSet {
+		return "Quiet: None"
+	}
+	qStart, qEnd := nextQuietWindow(now, startTOD, endTOD)
+	startOff := quietOffsetFromTOD(startTOD)
+	endOff := quietOffsetFromTOD(endTOD)
+	if startOff != "unset" && endOff != "unset" {
+		return fmt.Sprintf("Quiet: <t:%d:t>–<t:%d:t> (+%s to +%s EST)", qStart.Unix(), qEnd.Unix(), startOff, endOff)
+	}
+	return fmt.Sprintf("Quiet: <t:%d:t>–<t:%d:t>", qStart.Unix(), qEnd.Unix())
+}
+
+func appendTimerWatchesSection(sb *strings.Builder, now time.Time, virtueSilo *virtueSiloWatch, contractSilos []contractSiloWatch, contractCompletions []contractCompletionWatch) {
+	if virtueSilo == nil && len(contractSilos) == 0 && len(contractCompletions) == 0 {
+		return
+	}
+
+	sort.Slice(contractSilos, func(i, j int) bool {
+		if contractSilos[i].ContractID != contractSilos[j].ContractID {
+			return contractSilos[i].ContractID < contractSilos[j].ContractID
+		}
+		return contractSilos[i].CoopID < contractSilos[j].CoopID
+	})
+	sort.Slice(contractCompletions, func(i, j int) bool {
+		if contractCompletions[i].ContractID != contractCompletions[j].ContractID {
+			return contractCompletions[i].ContractID < contractCompletions[j].ContractID
+		}
+		return contractCompletions[i].CoopID < contractCompletions[j].CoopID
+	})
+
+	if sb.Len() > 0 {
+		sb.WriteString("\n")
+	}
+	sb.WriteString("### Active Silo & Contract Watches:\n")
+
+	anyQuiet := false
+	siloIcon := ei.GetBotEmojiMarkdown("silo")
+
+	if virtueSilo != nil {
+		if virtueSilo.QuietHoursSet {
+			anyQuiet = true
+		}
+		offsetLabel := bottools.FmtDuration(time.Duration(virtueSilo.OffsetSeconds) * time.Second)
+		quietStr := formatWatchQuietHours(now, virtueSilo.QuietHoursSet, virtueSilo.QuietStartTOD, virtueSilo.QuietEndTOD)
+		fmt.Fprintf(sb, "- %s **Virtue Silos** (%s before) — next check <t:%d:t> (<t:%d:R>) · %s\n",
+			siloIcon, offsetLabel, virtueSilo.NextCheckAt, virtueSilo.NextCheckAt, quietStr)
+	}
+
+	for _, w := range contractSilos {
+		if w.QuietHoursSet {
+			anyQuiet = true
+		}
+		offsetLabel := bottools.FmtDuration(time.Duration(w.OffsetSeconds) * time.Second)
+		quietStr := formatWatchQuietHours(now, w.QuietHoursSet, w.QuietStartTOD, w.QuietEndTOD)
+		fmt.Fprintf(sb, "- %s **Contract Silos** `%s/%s` (%s before) — next check <t:%d:t> (<t:%d:R>) · %s\n",
+			siloIcon, w.ContractID, w.CoopID, offsetLabel, w.NextCheckAt, w.NextCheckAt, quietStr)
+	}
+
+	for _, w := range contractCompletions {
+		if w.QuietHoursSet {
+			anyQuiet = true
+		}
+		offsetLabel := bottools.FmtDuration(time.Duration(w.OffsetSeconds) * time.Second)
+		quietStr := formatWatchQuietHours(now, w.QuietHoursSet, w.QuietStartTOD, w.QuietEndTOD)
+		fmt.Fprintf(sb, "- 🏁 **Contract Completion** `%s/%s` (%s before) — next check <t:%d:t> (<t:%d:R>) · %s\n",
+			w.ContractID, w.CoopID, offsetLabel, w.NextCheckAt, w.NextCheckAt, quietStr)
+	}
+
+	if anyQuiet {
+		sb.WriteString("-# Watches falling inside quiet hours notify 15m before quiet hours start.\n")
+	}
+}
+
 // renderStatusPage renders the watches status page. It serves both the slash
 // command, which has nothing on screen yet and answers with a followup, and
 // the page buttons, which replace the message they live on.
 func renderStatusPage(e dc.InteractionEvent, userID string, page int, showClearConfirm bool) {
 	watches := farmerstate.GetWatchesForUser(userID)
-	if len(watches) == 0 {
+	virtueSilo := getVirtueSiloWatchForUser(userID)
+	contractSilos := getContractSiloWatchesForUser(userID)
+	contractCompletions := getContractCompletionWatchesForUser(userID)
+	hasTimerWatches := virtueSilo != nil || len(contractSilos) > 0 || len(contractCompletions) > 0
+
+	if len(watches) == 0 && !hasTimerWatches {
 		msg := "You currently have no active watches."
 		if userID != e.UserID() {
 			msg = fmt.Sprintf("<@%s> currently has no active watches.", userID)
 		}
 		sendStatusPage(e, dc.Message{
 			Content:      msg,
+			ComponentsV1: true,
+		})
+		return
+	}
+
+	if len(watches) == 0 {
+		var sb strings.Builder
+		if userID != e.UserID() {
+			fmt.Fprintf(&sb, "Active watches for <@%s>:\n", userID)
+		}
+		appendTimerWatchesSection(&sb, time.Now(), virtueSilo, contractSilos, contractCompletions)
+		sendStatusPage(e, dc.Message{
+			Content: sb.String(),
+			Components: []dc.LayoutComponent{
+				dc.ActionRow{
+					Components: []dc.InteractiveComponent{
+						dc.Button{
+							Label:    "🌙 Quiet Hours",
+							Style:    dc.ButtonSecondary,
+							CustomID: fmt.Sprintf("watch-quiet-open#%s", userID),
+						},
+					},
+				},
+			},
 			ComponentsV1: true,
 		})
 		return
@@ -614,6 +718,10 @@ func renderStatusPage(e dc.InteractionEvent, userID string, page int, showClearC
 	}
 
 	var sb strings.Builder
+	if hasTimerWatches {
+		appendTimerWatchesSection(&sb, time.Now(), virtueSilo, contractSilos, contractCompletions)
+		sb.WriteString("\n")
+	}
 	if userID != e.UserID() {
 		fmt.Fprintf(&sb, "### Active Watches for <@%s> (Page %d/%d):\n", userID, page+1, totalPages)
 	} else {
@@ -773,6 +881,12 @@ func renderStatusPage(e dc.InteractionEvent, userID string, page int, showClearC
 		Style:    ultraStyle,
 		CustomID: fmt.Sprintf("watch-toggle-ultra#%s#%d", userID, page),
 		Emoji:    ei.GetBotComponentEmoji("ultra"),
+	})
+
+	row2 = append(row2, dc.Button{
+		Label:    "🌙 Quiet Hours",
+		Style:    dc.ButtonSecondary,
+		CustomID: fmt.Sprintf("watch-quiet-open#%s", userID),
 	})
 
 	if showClearConfirm {
@@ -978,6 +1092,220 @@ func HandleClear(e *dc.ComponentEvent) {
 
 	farmerstate.DeleteUserWatches(userID)
 	renderStatusPage(e, userID, 0, false)
+}
+
+func buildWatchQuietHoursPrompt(targetUserID, startVal, endVal string, refTime time.Time) []dc.LayoutComponent {
+	qStart, qEnd, startTOD, endTOD, quietValid := resolveQuietWindowFromOffsets(startVal, endVal, refTime)
+
+	quietText := "\n\n**Quiet Hours:** None (select Start and End offsets below to avoid notifications during quiet hours, or choose **None** to clear)."
+	if quietValid {
+		quietText = fmt.Sprintf("\n\n**Quiet Hours:** <t:%d:t> (<t:%d:R>) to <t:%d:t> (<t:%d:R>) (+%s to +%s EST)",
+			qStart.Unix(), qStart.Unix(), qEnd.Unix(), qEnd.Unix(), startVal, endVal)
+	} else {
+		sh, sok := parseQuietOffset(startVal)
+		eh, eok := parseQuietOffset(endVal)
+		switch {
+		case sok && eok && sh == eh:
+			quietText = "\n\n**Quiet Hours:** None (Start and End offsets are the same)."
+		case sok && endVal == "unset":
+			qs := nextEggStandardHour(refTime, sh)
+			quietText = fmt.Sprintf("\n\n**Quiet Hours:** Start <t:%d:t> (<t:%d:R>) — select an End offset to set quiet hours.", qs.Unix(), qs.Unix())
+		case eok && startVal == "unset":
+			qe := nextEggStandardHour(refTime, eh)
+			quietText = fmt.Sprintf("\n\n**Quiet Hours:** End <t:%d:t> (<t:%d:R>) — select a Start offset to set quiet hours.", qe.Unix(), qe.Unix())
+		}
+	}
+
+	saveCustomID := fmt.Sprintf("watch-quiet-save#%s#-1#-1", targetUserID)
+	if quietValid {
+		saveCustomID = fmt.Sprintf("watch-quiet-save#%s#%d#%d", targetUserID, startTOD, endTOD)
+	}
+
+	minValues := 1
+	return []dc.LayoutComponent{
+		dc.TextDisplay{
+			Content: "Configure your **Quiet Hours** for silo and contract completion watches. Watches that would normally fire during quiet hours will notify 15m before quiet hours start. Saving updates your default and all currently active silo & contract completion watches." + quietText,
+		},
+		dc.ActionRow{
+			Components: []dc.InteractiveComponent{
+				dc.SelectMenu{
+					CustomID:    fmt.Sprintf("watch-quiet-start#%s#%s#%s#%d", targetUserID, startVal, endVal, refTime.Unix()),
+					Placeholder: "Quiet Start Offset (Egg Standard Time)",
+					MinValues:   &minValues,
+					MaxValues:   1,
+					Options:     buildQuietOffsetOptions(startVal, refTime),
+				},
+			},
+		},
+		dc.ActionRow{
+			Components: []dc.InteractiveComponent{
+				dc.SelectMenu{
+					CustomID:    fmt.Sprintf("watch-quiet-end#%s#%s#%s#%d", targetUserID, startVal, endVal, refTime.Unix()),
+					Placeholder: "Quiet End Offset (Egg Standard Time)",
+					MinValues:   &minValues,
+					MaxValues:   1,
+					Options:     buildQuietOffsetOptions(endVal, refTime),
+				},
+			},
+		},
+		dc.ActionRow{
+			Components: []dc.InteractiveComponent{
+				dc.Button{
+					Label:    "Save",
+					Style:    dc.ButtonSuccess,
+					CustomID: saveCustomID,
+				},
+				dc.Button{
+					Label:    "Cancel",
+					Style:    dc.ButtonSecondary,
+					CustomID: fmt.Sprintf("watch-quiet-cancel#%s", targetUserID),
+				},
+			},
+		},
+	}
+}
+
+// HandleWatchQuietOpen opens an ephemeral prompt to edit quiet hours from /watch status.
+func HandleWatchQuietOpen(e *dc.ComponentEvent) {
+	parts := strings.Split(e.CustomID(), "#")
+	if len(parts) < 2 {
+		return
+	}
+	targetUserID := parts[1]
+
+	if !isAuthorizedWatchUser(e.UserID(), targetUserID, e.ChannelID()) {
+		_ = e.Respond(dc.Message{
+			Content:   "You can only manage your own quiet hours.",
+			Ephemeral: true,
+		})
+		return
+	}
+
+	startVal, endVal := loadSavedQuietOffsets(targetUserID)
+	if startVal == "unset" && endVal == "unset" {
+		if w := getVirtueSiloWatchForUser(targetUserID); w != nil && w.QuietHoursSet {
+			startVal = quietOffsetFromTOD(w.QuietStartTOD)
+			endVal = quietOffsetFromTOD(w.QuietEndTOD)
+		} else {
+			for _, w := range getContractSiloWatchesForUser(targetUserID) {
+				if w.QuietHoursSet {
+					startVal = quietOffsetFromTOD(w.QuietStartTOD)
+					endVal = quietOffsetFromTOD(w.QuietEndTOD)
+					break
+				}
+			}
+		}
+		if startVal == "unset" && endVal == "unset" {
+			for _, w := range getContractCompletionWatchesForUser(targetUserID) {
+				if w.QuietHoursSet {
+					startVal = quietOffsetFromTOD(w.QuietStartTOD)
+					endVal = quietOffsetFromTOD(w.QuietEndTOD)
+					break
+				}
+			}
+		}
+	}
+
+	_ = e.Respond(dc.Message{
+		Ephemeral:  true,
+		Components: buildWatchQuietHoursPrompt(targetUserID, startVal, endVal, time.Now()),
+	})
+}
+
+// HandleWatchQuietSelect handles start/end offset dropdown changes in the quiet hours editor.
+func HandleWatchQuietSelect(e *dc.ComponentEvent) {
+	parts := strings.Split(e.CustomID(), "#")
+	if len(parts) < 5 {
+		return
+	}
+	action := parts[0]
+	targetUserID := parts[1]
+	startVal := parts[2]
+	endVal := parts[3]
+	refUnix, err := strconv.ParseInt(parts[4], 10, 64)
+	refTime := time.Now()
+	if err == nil && refUnix > 0 {
+		refTime = time.Unix(refUnix, 0)
+	}
+
+	if !isAuthorizedWatchUser(e.UserID(), targetUserID, e.ChannelID()) {
+		_ = e.Respond(dc.Message{
+			Content:   "You can only manage your own quiet hours.",
+			Ephemeral: true,
+		})
+		return
+	}
+
+	if vals := e.Values(); len(vals) > 0 {
+		switch action {
+		case "watch-quiet-start":
+			startVal = vals[0]
+		case "watch-quiet-end":
+			endVal = vals[0]
+		}
+	}
+
+	_ = e.Update(dc.Message{
+		Components: buildWatchQuietHoursPrompt(targetUserID, startVal, endVal, refTime),
+	})
+}
+
+// HandleWatchQuietSave saves the selected quiet hours as default and applies them to all active watches.
+func HandleWatchQuietSave(e *dc.ComponentEvent) {
+	parts := strings.Split(e.CustomID(), "#")
+	if len(parts) < 4 {
+		return
+	}
+	targetUserID := parts[1]
+
+	if !isAuthorizedWatchUser(e.UserID(), targetUserID, e.ChannelID()) {
+		_ = e.Respond(dc.Message{
+			Content:   "You can only manage your own quiet hours.",
+			Ephemeral: true,
+		})
+		return
+	}
+
+	startTOD, errS := strconv.ParseInt(parts[2], 10, 64)
+	endTOD, errE := strconv.ParseInt(parts[3], 10, 64)
+	quietValid := errS == nil && errE == nil && startTOD >= 0 && startTOD < 86400 && endTOD >= 0 && endTOD < 86400 && startTOD != endTOD
+
+	if quietValid {
+		saveQuietOffsets(targetUserID, quietOffsetFromTOD(startTOD), quietOffsetFromTOD(endTOD))
+	} else {
+		saveQuietOffsets(targetUserID, "unset", "unset")
+	}
+
+	updated := updateVirtueSiloWatchQuietHours(targetUserID, quietValid, startTOD, endTOD)
+	updated += updateContractSiloWatchesQuietHours(targetUserID, quietValid, startTOD, endTOD)
+	updated += updateContractCompletionWatchesQuietHours(targetUserID, quietValid, startTOD, endTOD)
+
+	var confirmMsg string
+	if quietValid {
+		qStart, qEnd := nextQuietWindow(time.Now(), startTOD, endTOD)
+		confirmMsg = fmt.Sprintf("✅ **Saved:** Quiet hours set to <t:%d:t>–<t:%d:t> (+%s to +%s EST).",
+			qStart.Unix(), qEnd.Unix(), quietOffsetFromTOD(startTOD), quietOffsetFromTOD(endTOD))
+	} else {
+		confirmMsg = "✅ **Saved:** Quiet hours cleared."
+	}
+	if updated == 1 {
+		confirmMsg += " Updated 1 active watch."
+	} else if updated > 1 {
+		confirmMsg += fmt.Sprintf(" Updated %d active watches.", updated)
+	}
+
+	kept := e.MessageComponentsWithoutActionRows()
+	kept = append(kept, dc.TextDisplay{Content: confirmMsg})
+	_ = e.Update(dc.Message{Components: kept})
+}
+
+// HandleWatchQuietCancel closes the quiet hours editor without saving changes.
+func HandleWatchQuietCancel(e *dc.ComponentEvent) {
+	kept := e.MessageComponentsWithoutActionRows()
+	kept = append(kept, dc.TextDisplay{
+		Content: "❌ **Cancelled:** Quiet hours were not changed.",
+	})
+	_ = e.Update(dc.Message{Components: kept})
 }
 
 func HandleDismiss(client dc.Client, e *dc.ComponentEvent) {

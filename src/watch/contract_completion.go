@@ -82,6 +82,39 @@ func loadContractCompletionWatchesLocked() []contractCompletionWatch {
 	return list
 }
 
+func getContractCompletionWatchesForUser(userID string) []contractCompletionWatch {
+	contractCompletionMu.Lock()
+	defer contractCompletionMu.Unlock()
+	var result []contractCompletionWatch
+	for _, item := range loadContractCompletionWatchesLocked() {
+		if item.UserID == userID {
+			result = append(result, item)
+		}
+	}
+	return result
+}
+
+func updateContractCompletionWatchesQuietHours(userID string, quietSet bool, startTOD, endTOD int64) int {
+	matches := getContractCompletionWatchesForUser(userID)
+	if len(matches) == 0 {
+		return 0
+	}
+	nextCheck := time.Now().Add(time.Second).Unix()
+	for _, rec := range matches {
+		rec.QuietHoursSet = quietSet
+		if quietSet {
+			rec.QuietStartTOD = startTOD
+			rec.QuietEndTOD = endTOD
+		} else {
+			rec.QuietStartTOD = 0
+			rec.QuietEndTOD = 0
+		}
+		rec.NextCheckAt = nextCheck
+		scheduleContractCompletionTimer(rec)
+	}
+	return len(matches)
+}
+
 func saveContractCompletionWatchesLocked(list []contractCompletionWatch) {
 	data, err := json.MarshalIndent(list, "", "  ")
 	if err != nil {
