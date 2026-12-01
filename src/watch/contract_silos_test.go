@@ -310,3 +310,104 @@ func TestContractSiloWatchNotificationIncludesAccountName(t *testing.T) {
 		t.Errorf("expected notification to include account name 'for **ContractAltFarmer**', got: %s", got)
 	}
 }
+
+func TestContractSiloWatchQuietWindowNotifiesOncePerOccurrence(t *testing.T) {
+	setupContractSilosTestEnv(t)
+
+	userID := "100000000000000205"
+	u32 := func(v uint32) *uint32 { return &v }
+	f64 := func(v float64) *float64 { return &v }
+	sptr := func(v string) *string { return &v }
+
+	// Construct a quiet window [now-2h, now+8h) in Egg Standard Time so we are currently inside it.
+	loc := eggStandardLocation()
+	nowEST := time.Now().In(loc)
+	startHour := (nowEST.Hour() - 2 + 24) % 24
+	endHour := (nowEST.Hour() + 8) % 24
+	startTOD := int64(startHour * 3600)
+	endTOD := int64(endHour * 3600)
+
+	// Silos have 6h capacity; synced 0s ago -> expires in 6h, normalNotifyAt = now+5h30m (inside quiet window).
+	offlineSec := 0.0
+	now := time.Now()
+	fetchContractCoopStatusUncached = func(contractID, coopID, eeidOverride string) (*ei.ContractCoopStatusResponse, time.Time, string, error) {
+		return makeTestCoopStatus([]*ei.ContractCoopStatusResponse_ContributionInfo{
+			{
+				UserName: sptr("QuietContractFarmer"),
+				FarmInfo: &ei.PlayerFarmInfo{
+					PermitLevel: u32(ei.StandardPermitLevel),
+					SilosOwned:  u32(2),
+					EpicResearch: []*ei.Backup_ResearchItem{
+						{Id: sptr("silo_capacity"), Level: u32(20)}, // 6h total
+					},
+					Timestamp: f64(-offlineSec),
+				},
+			},
+		}, 48*3600, false), now, "", nil
+	}
+
+	client := dctest.New()
+	contractSiloMu.Lock()
+	contractSiloClient = client
+	contractSiloMu.Unlock()
+	t.Cleanup(func() {
+		contractSiloMu.Lock()
+		contractSiloClient = nil
+		contractSiloMu.Unlock()
+	})
+
+	rec := contractSiloWatch{
+		UserID:        userID,
+		NotifyUserID:  userID,
+		ChannelID:     "chan-quiet-contract",
+		ContractID:    "contract-quiet",
+		CoopID:        "coop-quiet",
+		EggIncName:    "QuietContractFarmer",
+		OffsetSeconds: 1800,
+		NextCheckAt:   now.Add(-time.Minute).Unix(),
+		QuietHoursSet: true,
+		QuietStartTOD: startTOD,
+		QuietEndTOD:   endTOD,
+	}
+	upsertContractSiloWatch(rec)
+	key := contractSiloKey(userID, rec.ContractID, rec.CoopID)
+
+	// 1. First check during quiet window: sends 1 DM and schedules NextCheckAt at quiet window end.
+	offlineSec = 3600 // synced 1h ago -> expires in 5h (normalNotifyAt = now+4h30m, inside quiet window)
+	checkContractSiloWatch(key)
+	if len(client.SentMessages) != 1 {
+		t.Fatalf("expected 1 DM on first quiet-window trigger, got %d", len(client.SentMessages))
+	}
+
+	_, expectedQEnd, inQuiet := findContainingQuietWindow(now.Add(4*time.Hour+30*time.Minute), startTOD, endTOD)
+	if !inQuiet {
+		t.Fatalf("test setup error: expected normalNotifyAt inside quiet window")
+	}
+
+	contractSiloMu.Lock()
+	saved := loadContractSiloWatchesLocked()
+	contractSiloMu.Unlock()
+	if len(saved) != 1 {
+		t.Fatalf("expected 1 saved watch, got %d", len(saved))
+	}
+	if saved[0].NextCheckAt != expectedQEnd.Unix() {
+		t.Errorf("NextCheckAt = %d (%v), want quiet end %d (%v)", saved[0].NextCheckAt, time.Unix(saved[0].NextCheckAt, 0), expectedQEnd.Unix(), expectedQEnd)
+	}
+	if saved[0].LastNotifiedNotifyAt == 0 {
+		t.Errorf("expected LastNotifiedNotifyAt to be recorded")
+	}
+
+	// 2. Player keeps playing and syncs 30m later (still inside same quiet window): must NOT send another DM.
+	offlineSec = 1800 // synced 30m ago -> expires in 5h30m (normalNotifyAt = now+5h, still inside same quiet window)
+	checkContractSiloWatch(key)
+	if len(client.SentMessages) != 1 {
+		t.Fatalf("expected no additional DM when syncing within same quiet window, got %d", len(client.SentMessages))
+	}
+
+	// 3. Another sync 30m later (still inside same quiet window): still no extra DM.
+	offlineSec = 0 // synced now -> expires in 6h (normalNotifyAt = now+5h30m, still inside same quiet window)
+	checkContractSiloWatch(key)
+	if len(client.SentMessages) != 1 {
+		t.Fatalf("expected still 1 DM total for same quiet window, got %d", len(client.SentMessages))
+	}
+}

@@ -24,6 +24,7 @@ type virtueSiloWatch struct {
 	OffsetSeconds        int64  `json:"offset_seconds"`
 	NextCheckAt          int64  `json:"next_check_at"`
 	LastNotifiedStepTime int64  `json:"last_notified_step_time,omitempty"`
+	LastNotifiedNotifyAt int64  `json:"last_notified_notify_at,omitempty"`
 	QuietHoursSet        bool   `json:"quiet_hours_set,omitempty"`
 	QuietStartTOD        int64  `json:"quiet_start_tod,omitempty"`
 	QuietEndTOD          int64  `json:"quiet_end_tod,omitempty"`
@@ -43,11 +44,11 @@ func timeOfDaySeconds(t time.Time) int64 {
 	return int64(t.Hour()*3600 + t.Minute()*60 + t.Second())
 }
 
-// findContainingQuietStart checks whether t falls inside the daily Egg Standard Time
-// quiet window [startTOD, endTOD) and returns the start timestamp of that window.
-func findContainingQuietStart(t time.Time, startTOD, endTOD int64) (time.Time, bool) {
+// findContainingQuietWindow checks whether t falls inside the daily Egg Standard Time
+// quiet window [startTOD, endTOD) and returns the start and end timestamps of that window.
+func findContainingQuietWindow(t time.Time, startTOD, endTOD int64) (time.Time, time.Time, bool) {
 	if startTOD < 0 || endTOD < 0 || startTOD == endTOD {
-		return time.Time{}, false
+		return time.Time{}, time.Time{}, false
 	}
 	loc := eggStandardLocation()
 	est := t.In(loc)
@@ -56,19 +57,22 @@ func findContainingQuietStart(t time.Time, startTOD, endTOD int64) (time.Time, b
 
 	if startTOD < endTOD {
 		if tTOD >= startTOD && tTOD < endTOD {
-			return midnight.Add(time.Duration(startTOD) * time.Second), true
+			return midnight.Add(time.Duration(startTOD) * time.Second),
+				midnight.Add(time.Duration(endTOD) * time.Second), true
 		}
-		return time.Time{}, false
+		return time.Time{}, time.Time{}, false
 	}
 
 	// Overnight window crossing 00:00 Egg Standard Time.
 	if tTOD >= startTOD {
-		return midnight.Add(time.Duration(startTOD) * time.Second), true
+		return midnight.Add(time.Duration(startTOD) * time.Second),
+			midnight.AddDate(0, 0, 1).Add(time.Duration(endTOD) * time.Second), true
 	}
 	if tTOD < endTOD {
-		return midnight.AddDate(0, 0, -1).Add(time.Duration(startTOD) * time.Second), true
+		return midnight.AddDate(0, 0, -1).Add(time.Duration(startTOD) * time.Second),
+			midnight.Add(time.Duration(endTOD) * time.Second), true
 	}
-	return time.Time{}, false
+	return time.Time{}, time.Time{}, false
 }
 
 func nextQuietWindow(now time.Time, startTOD, endTOD int64) (time.Time, time.Time) {
@@ -94,10 +98,23 @@ func calculateVirtueSiloNotifyAt(siloExpiry time.Time, offsetSeconds int64, quie
 	if !quietHoursSet || quietStartTOD == quietEndTOD {
 		return normalNotifyAt, normalNotifyAt, false
 	}
-	if qStart, inQuiet := findContainingQuietStart(normalNotifyAt, quietStartTOD, quietEndTOD); inQuiet {
+	if qStart, _, inQuiet := findContainingQuietWindow(normalNotifyAt, quietStartTOD, quietEndTOD); inQuiet {
 		return qStart.Add(-virtueSiloQuietLeadTime), normalNotifyAt, true
 	}
 	return normalNotifyAt, normalNotifyAt, false
+}
+
+// nextSiloWatchCheckAfterNotify returns the next check time after a silo watch
+// notification window is reached. When quiet hours shifted the notification
+// before the quiet window, wait until that quiet window ends (if still in the
+// future) instead of re-polling every offset interval during quiet hours.
+func nextSiloWatchCheckAfterNotify(now, normalNotifyAt time.Time, offsetSeconds int64, adjusted bool, quietStartTOD, quietEndTOD int64) time.Time {
+	if adjusted {
+		if _, qEnd, inQuiet := findContainingQuietWindow(normalNotifyAt, quietStartTOD, quietEndTOD); inQuiet && qEnd.After(now) {
+			return qEnd
+		}
+	}
+	return now.Add(time.Duration(offsetSeconds) * time.Second)
 }
 
 var (
@@ -310,18 +327,24 @@ func checkVirtueSiloWatch(userID string) {
 	siloMinutes := ei.GetSiloMinutes(silosOwned, backup.GetGame().GetEpicResearch())
 	lastSaved := time.Unix(int64(farm.GetLastStepTime()), 0)
 	siloExpiry := lastSaved.Add(time.Duration(siloMinutes) * time.Minute)
-	notifyAt, _, _ := calculateVirtueSiloNotifyAt(siloExpiry, rec.OffsetSeconds, rec.QuietHoursSet, rec.QuietStartTOD, rec.QuietEndTOD)
+	notifyAt, normalNotifyAt, adjusted := calculateVirtueSiloNotifyAt(siloExpiry, rec.OffsetSeconds, rec.QuietHoursSet, rec.QuietStartTOD, rec.QuietEndTOD)
 
-	if time.Now().Before(notifyAt) {
+	now := time.Now()
+	if now.Before(notifyAt) {
 		rec.NextCheckAt = notifyAt.Unix()
 		scheduleVirtueSiloTimer(*rec)
 		return
 	}
 
-	// Within offset (or already expired): ping once per sync and keep the watch active
+	// Within offset (or already expired): ping once per occurrence (per quiet window when shifted,
+	// or per sync otherwise) and keep the watch active for future silo cycles.
 	lastStep := int64(farm.GetLastStepTime())
-	if rec.LastNotifiedStepTime != lastStep {
+	notifyAtUnix := notifyAt.Unix()
+	alreadyNotified := (rec.LastNotifiedStepTime != 0 && rec.LastNotifiedStepTime == lastStep) ||
+		(adjusted && rec.LastNotifiedNotifyAt != 0 && rec.LastNotifiedNotifyAt == notifyAtUnix)
+	if !alreadyNotified {
 		rec.LastNotifiedStepTime = lastStep
+		rec.LastNotifiedNotifyAt = notifyAtUnix
 		accountLabel := siloWatchAccountLabel(rec.UserID, rec.NotifyUserID, backup.GetUserName())
 		msgContent := fmt.Sprintf("%s Your virtue farm silos%s will run out <t:%d:R> (<t:%d:t>). Please check and sync your farm!",
 			ei.GetBotEmojiMarkdown("silo"), accountLabel, siloExpiry.Unix(), siloExpiry.Unix())
@@ -332,7 +355,7 @@ func checkVirtueSiloWatch(userID string) {
 	}
 
 	// Renew timer so the watch stays active and extends when the player syncs
-	rec.NextCheckAt = time.Now().Add(time.Duration(rec.OffsetSeconds) * time.Second).Unix()
+	rec.NextCheckAt = nextSiloWatchCheckAfterNotify(now, normalNotifyAt, rec.OffsetSeconds, adjusted, rec.QuietStartTOD, rec.QuietEndTOD).Unix()
 	scheduleVirtueSiloTimer(*rec)
 }
 

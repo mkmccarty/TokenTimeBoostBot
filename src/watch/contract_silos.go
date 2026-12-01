@@ -30,6 +30,7 @@ type contractSiloWatch struct {
 	OffsetSeconds        int64  `json:"offset_seconds"`
 	NextCheckAt          int64  `json:"next_check_at"`
 	LastNotifiedSyncTime int64  `json:"last_notified_sync_time,omitempty"`
+	LastNotifiedNotifyAt int64  `json:"last_notified_notify_at,omitempty"`
 	QuietHoursSet        bool   `json:"quiet_hours_set,omitempty"`
 	QuietStartTOD        int64  `json:"quiet_start_tod,omitempty"`
 	QuietEndTOD          int64  `json:"quiet_end_tod,omitempty"`
@@ -407,16 +408,21 @@ func checkContractSiloWatch(key string) {
 		return
 	}
 
-	notifyAt, _, _ := calculateVirtueSiloNotifyAt(siloExpiry, rec.OffsetSeconds, rec.QuietHoursSet, rec.QuietStartTOD, rec.QuietEndTOD)
-	if time.Now().Before(notifyAt) {
+	notifyAt, normalNotifyAt, adjusted := calculateVirtueSiloNotifyAt(siloExpiry, rec.OffsetSeconds, rec.QuietHoursSet, rec.QuietStartTOD, rec.QuietEndTOD)
+	now := time.Now()
+	if now.Before(notifyAt) {
 		rec.NextCheckAt = notifyAt.Unix()
 		scheduleContractSiloTimer(*rec)
 		return
 	}
 
 	lastSyncUnix := lastSync.Unix()
-	if rec.LastNotifiedSyncTime == 0 || math.Abs(float64(lastSyncUnix-rec.LastNotifiedSyncTime)) > contractSiloSyncToleranceSec {
+	notifyAtUnix := notifyAt.Unix()
+	alreadyNotified := (rec.LastNotifiedSyncTime != 0 && math.Abs(float64(lastSyncUnix-rec.LastNotifiedSyncTime)) <= contractSiloSyncToleranceSec) ||
+		(adjusted && rec.LastNotifiedNotifyAt != 0 && rec.LastNotifiedNotifyAt == notifyAtUnix)
+	if !alreadyNotified {
 		rec.LastNotifiedSyncTime = lastSyncUnix
+		rec.LastNotifiedNotifyAt = notifyAtUnix
 		accountLabel := siloWatchAccountLabel(rec.UserID, rec.NotifyUserID, contrib.GetUserName(), rec.EggIncName)
 		msgContent := fmt.Sprintf("%s Your contract **%s/%s** silos%s will run out <t:%d:R> (<t:%d:t>). Please check in and sync your farm!",
 			ei.GetBotEmojiMarkdown("silo"), rec.ContractID, rec.CoopID, accountLabel, siloExpiry.Unix(), siloExpiry.Unix())
@@ -426,7 +432,7 @@ func checkContractSiloWatch(key string) {
 		}
 	}
 
-	rec.NextCheckAt = time.Now().Add(time.Duration(rec.OffsetSeconds) * time.Second).Unix()
+	rec.NextCheckAt = nextSiloWatchCheckAfterNotify(now, normalNotifyAt, rec.OffsetSeconds, adjusted, rec.QuietStartTOD, rec.QuietEndTOD).Unix()
 	scheduleContractSiloTimer(*rec)
 }
 
