@@ -483,3 +483,145 @@ func TestVirtueSiloWatchNotificationIncludesAccountName(t *testing.T) {
 		t.Errorf("expected fallback notification to mention alt user ID, got: %s", gotFallback)
 	}
 }
+
+func TestNextSiloWatchCheckAfterNotify(t *testing.T) {
+	loc := eggStandardLocation()
+	// Overnight quiet window 22:00 - 06:00 EST
+	startTOD := int64(22 * 3600)
+	endTOD := int64(6 * 3600)
+	offsetSec := int64(30 * 60)
+
+	// 1. Adjusted inside active quiet window -> waits until quiet end (06:00)
+	now := time.Date(2026, 11, 21, 21, 45, 0, 0, loc)
+	normalNotifyAt := time.Date(2026, 11, 22, 3, 15, 0, 0, loc)
+	wantQEnd := time.Date(2026, 11, 22, 6, 0, 0, 0, loc)
+	got := nextSiloWatchCheckAfterNotify(now, normalNotifyAt, offsetSec, true, startTOD, endTOD)
+	if !got.Equal(wantQEnd) {
+		t.Errorf("adjusted active quiet window: got %v, want %v", got, wantQEnd)
+	}
+
+	// 2. Adjusted when quiet window already ended in the past -> falls back to now + offset
+	nowAfter := time.Date(2026, 11, 22, 8, 0, 0, 0, loc)
+	gotAfter := nextSiloWatchCheckAfterNotify(nowAfter, normalNotifyAt, offsetSec, true, startTOD, endTOD)
+	wantAfter := nowAfter.Add(30 * time.Minute)
+	if !gotAfter.Equal(wantAfter) {
+		t.Errorf("adjusted past quiet window: got %v, want %v", gotAfter, wantAfter)
+	}
+
+	// 3. Non-adjusted normal notification -> now + offset
+	gotNormal := nextSiloWatchCheckAfterNotify(now, normalNotifyAt, offsetSec, false, startTOD, endTOD)
+	wantNormal := now.Add(30 * time.Minute)
+	if !gotNormal.Equal(wantNormal) {
+		t.Errorf("non-adjusted: got %v, want %v", gotNormal, wantNormal)
+	}
+}
+
+func TestVirtueSiloWatchQuietWindowNotifiesOncePerOccurrence(t *testing.T) {
+	origWatchesFile := virtueSiloWatchesFile
+	virtueSiloWatchesFile = filepath.Join(t.TempDir(), "virtue_silo_watches.json")
+	origFetch := fetchVirtueBackup
+	origResearches := ei.EggIncResearchesMap
+	ei.EggIncResearchesMap = map[string]ei.EggResearches{
+		"silo_capacity": {
+			ID:             "silo_capacity",
+			EffectType:     "additive",
+			LevelsCompound: "additive",
+			PerLevel:       6,
+		},
+	}
+
+	t.Cleanup(func() {
+		virtueSiloMu.Lock()
+		for k, tm := range virtueSiloTimers {
+			tm.Stop()
+			delete(virtueSiloTimers, k)
+		}
+		virtueSiloClient = nil
+		virtueSiloMu.Unlock()
+		virtueSiloWatchesFile = origWatchesFile
+		fetchVirtueBackup = origFetch
+		ei.EggIncResearchesMap = origResearches
+	})
+
+	userID := "100000000000000206"
+	farmerstate.SetMiscSettingString(userID, "encrypted_ei_id", "EI1234567890123456")
+	t.Cleanup(func() {
+		farmerstate.SetMiscSettingString(userID, "encrypted_ei_id", "")
+	})
+
+	loc := eggStandardLocation()
+	nowEST := time.Now().In(loc)
+	startHour := (nowEST.Hour() - 2 + 24) % 24
+	endHour := (nowEST.Hour() + 8) % 24
+	startTOD := int64(startHour * 3600)
+	endTOD := int64(endHour * 3600)
+
+	u32 := func(v uint32) *uint32 { return &v }
+	f64 := func(v float64) *float64 { return &v }
+	sptr := func(v string) *string { return &v }
+	egg := ei.Egg_CURIOSITY
+
+	now := time.Now()
+	lastStep := float64(now.Add(-time.Hour).Unix()) // expires in 5h -> normalNotifyAt = now+4h30m (inside quiet window)
+	fetchVirtueBackup = func(encryptedID, userID string, force bool) (*ei.Backup, bool) {
+		return &ei.Backup{
+			UserName: sptr("QuietVirtueFarmer"),
+			Game: &ei.Backup_Game{
+				EpicResearch: []*ei.Backup_ResearchItem{
+					{Id: sptr("silo_capacity"), Level: u32(20)},
+				},
+			},
+			Farms: []*ei.Backup_Simulation{
+				{
+					EggType:      &egg,
+					SilosOwned:   u32(2),
+					LastStepTime: f64(lastStep),
+				},
+			},
+		}, false
+	}
+
+	client := dctest.New()
+	virtueSiloMu.Lock()
+	virtueSiloClient = client
+	virtueSiloMu.Unlock()
+
+	upsertVirtueSiloWatch(virtueSiloWatch{
+		UserID:        userID,
+		NotifyUserID:  userID,
+		ChannelID:     "chan-quiet-virtue",
+		OffsetSeconds: 1800,
+		NextCheckAt:   now.Add(-time.Minute).Unix(),
+		QuietHoursSet: true,
+		QuietStartTOD: startTOD,
+		QuietEndTOD:   endTOD,
+	})
+
+	// 1. First check during quiet window sends 1 DM and schedules NextCheckAt at quiet window end.
+	checkVirtueSiloWatch(userID)
+	if len(client.SentMessages) != 1 {
+		t.Fatalf("expected 1 DM on first quiet-window trigger, got %d", len(client.SentMessages))
+	}
+
+	_, expectedQEnd, inQuiet := findContainingQuietWindow(now.Add(4*time.Hour+30*time.Minute), startTOD, endTOD)
+	if !inQuiet {
+		t.Fatalf("test setup error: expected normalNotifyAt inside quiet window")
+	}
+
+	virtueSiloMu.Lock()
+	saved := loadVirtueSiloWatchesLocked()
+	virtueSiloMu.Unlock()
+	if len(saved) != 1 {
+		t.Fatalf("expected 1 saved watch, got %d", len(saved))
+	}
+	if saved[0].NextCheckAt != expectedQEnd.Unix() {
+		t.Errorf("NextCheckAt = %d (%v), want quiet end %d (%v)", saved[0].NextCheckAt, time.Unix(saved[0].NextCheckAt, 0), expectedQEnd.Unix(), expectedQEnd)
+	}
+
+	// 2. Player syncs 30m later (still inside same quiet window): must NOT send another DM.
+	lastStep = float64(now.Add(-30 * time.Minute).Unix())
+	checkVirtueSiloWatch(userID)
+	if len(client.SentMessages) != 1 {
+		t.Fatalf("expected no additional DM when syncing within same quiet window, got %d", len(client.SentMessages))
+	}
+}
