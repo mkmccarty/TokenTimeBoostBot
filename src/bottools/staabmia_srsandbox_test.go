@@ -44,18 +44,18 @@ func TestRunSRSandboxSimulationBasicCoop(t *testing.T) {
 	if res.TotalDeflector != 80 {
 		t.Fatalf("expected total deflector 80%%, got %.1f%%", res.TotalDeflector)
 	}
-	// Exact parity assertions against https://srsandbox-staabmia.netlify.app/scripts.js
+	// Exact parity assertions against https://srsandbox-staabmia.netlify.app/scripts.js (v=2026-11-30j)
 	if got := srFormatRateQHr(res.CoopRate); got != "60.190185" {
 		t.Errorf("CoopRate = %s, want 60.190185", got)
 	}
-	if got := FormatSRSandboxDuration(res.CompletionTime); got != "9hrs, 9min, 7s" {
-		t.Errorf("CompletionTime = %q, want %q", got, "9hrs, 9min, 7s")
+	if got := FormatSRSandboxDuration(res.CompletionTime); got != "9hrs, 7min, 53s" {
+		t.Errorf("CompletionTime = %q, want %q", got, "9hrs, 7min, 53s")
 	}
-	if res.MaxCS != 91105 {
-		t.Errorf("MaxCS = %.0f, want 91105", res.MaxCS)
+	if res.MaxCS != 91135 {
+		t.Errorf("MaxCS = %.0f, want 91135", res.MaxCS)
 	}
-	if got := srFormatRounded(res.MeanCS, 2); got != "90835.67" {
-		t.Errorf("MeanCS = %s, want 90835.67", got)
+	if got := srFormatRounded(res.MeanCS, 2); got != "90865.67" {
+		t.Errorf("MeanCS = %s, want 90865.67", got)
 	}
 	if res.UnusedDeflector != 0 {
 		t.Errorf("UnusedDeflector = %.0f, want 0", res.UnusedDeflector)
@@ -63,10 +63,10 @@ func TestRunSRSandboxSimulationBasicCoop(t *testing.T) {
 	if len(res.Players) != 4 {
 		t.Fatalf("expected 4 player results, got %d", len(res.Players))
 	}
-	wantCS := []float64{91105, 90837, 90565, 90368}
-	wantTTB := []string{"16min, 15s", "32min, 30s", "48min, 45s", "1hr, 20s"}
-	wantBT := []string{"17min, 1s", "16min, 37s", "16min, 14s", "15min, 57s"}
-	wantTW := []string{"0.663873", "0.666722", "0.669573", "0.671604"}
+	wantCS := []float64{91135, 90867, 90595, 90372}
+	wantTTB := []string{"13min, 0s", "29min, 15s", "45min, 30s", "1hr, 0s"}
+	wantBT := []string{"18min, 41s", "18min, 18s", "17min, 55s", "16min, 7s"}
+	wantTW := []string{"0.663603", "0.66646", "0.669316", "0.671604"}
 	for i, p := range res.Players {
 		if p.CS != wantCS[i] {
 			t.Errorf("player %d CS = %.0f, want %.0f", i, p.CS, wantCS[i])
@@ -139,6 +139,24 @@ func TestRunSRSandboxSimulationWithSIAB(t *testing.T) {
 	if !res.SIABActive {
 		t.Fatalf("expected SIABActive=true")
 	}
+	if got := srFormatRateQHr(res.CoopRate); got != "57.554802" {
+		t.Errorf("SIAB CoopRate = %s, want 57.554802", got)
+	}
+	if got := FormatSRSandboxDuration(res.CompletionTime); got != "1day, 2hrs, 52min, 55s" {
+		t.Errorf("SIAB CompletionTime = %q, want %q", got, "1day, 2hrs, 52min, 55s")
+	}
+	if res.MaxCS != 70101 {
+		t.Errorf("SIAB MaxCS = %.0f, want 70101", res.MaxCS)
+	}
+	if got := srFormatRounded(res.MeanCS, 2); got != "69980.5" {
+		t.Errorf("SIAB MeanCS = %s, want 69980.5", got)
+	}
+	wantCS := []float64{69808, 70101, 70021, 69992}
+	for i, p := range res.Players {
+		if p.CS != wantCS[i] {
+			t.Errorf("SIAB player %d CS = %.0f, want %.0f", i, p.CS, wantCS[i])
+		}
+	}
 	if tableData.SIABNote == "" {
 		t.Fatalf("expected non-empty SIABNote")
 	}
@@ -181,7 +199,67 @@ func TestRunSRSandboxSimulationFailure(t *testing.T) {
 	}
 }
 
+func TestRunSRSandboxSimulationLegacySinkMirrorCreator(t *testing.T) {
+	cfg := SRSandboxConfig{
+		ContractName:      "Legacy Staged Test",
+		CRTRun:            true,
+		TokenToggle:       true,
+		GG:                true,
+		EarlySwap:         true,
+		CxpToggle:         false,
+		JoinDelaySeconds:  60,
+		MinPerTokenGift:   13,
+		DurationSeconds:   7 * 86400,
+		TargetEggAmount:   600e15,
+		TokenTimerMinutes: 60,
+		ModifierType:      SRSandboxModHabSpace,
+		ModifierMult:      1.0,
+		BTVTarget:         2.0,
+		Players: []SRSandboxPlayerInput{
+			{Name: "Player 0", Tokens: 8, TE: 100, Colleggtible: true, Mirror: true},
+			{Name: "Player 1", Tokens: 6, TE: 80, Colleggtible: true},
+			{Name: "Player 2", Tokens: 4, TE: 50, Colleggtible: true, Creator: true},
+			{Name: "Player 3", Tokens: 12, TE: 200, Colleggtible: true, Sink: true},
+		},
+	}
+
+	res := RunSRSandboxSimulation(cfg)
+	if !res.Success {
+		t.Fatalf("expected contract to succeed")
+	}
+	if got := FormatSRSandboxDuration(res.CompletionTime); got != "10hrs, 30min, 56s" {
+		t.Errorf("CompletionTime = %q, want %q", got, "10hrs, 30min, 56s")
+	}
+	if res.MaxCS != 93201 {
+		t.Errorf("MaxCS = %.0f, want 93201", res.MaxCS)
+	}
+	if got := srFormatRounded(res.MeanCS, 2); got != "92999.33" {
+		t.Errorf("MeanCS = %s, want 92999.33", got)
+	}
+	wantCS := []float64{93201, 93052, 92745, 86902}
+	wantTTB := []string{"9min, 45s", "19min, 30s", "29min, 15s", "35min, 45s"}
+	wantBT := []string{"5min, 40s", "8min, 43s", "33min, 6s", "6min, 4s"}
+	wantTW := []string{"1.240727", "1.244729", "1.256346", "0.827935"}
+	for i, p := range res.Players {
+		if p.CS != wantCS[i] {
+			t.Errorf("player %d CS = %.0f, want %.0f", i, p.CS, wantCS[i])
+		}
+		if got := FormatSRSandboxDuration(p.TimeToBoost); got != wantTTB[i] {
+			t.Errorf("player %d TimeToBoost = %q, want %q", i, got, wantTTB[i])
+		}
+		if got := FormatSRSandboxDuration(p.BoostingTime); got != wantBT[i] {
+			t.Errorf("player %d BoostingTime = %q, want %q", i, got, wantBT[i])
+		}
+		if got := srFormatRounded(p.Teamwork, 6); got != wantTW[i] {
+			t.Errorf("player %d Teamwork = %s, want %s", i, got, wantTW[i])
+		}
+	}
+}
+
 func TestFormatSRSandboxHelpers(t *testing.T) {
+	if got := FormatSRSandboxDuration(59.6); got != "1min, 0s" {
+		t.Errorf("FormatSRSandboxDuration(59.6) = %q, want %q", got, "1min, 0s")
+	}
 	if got := FormatSRSandboxDuration(90061); got != "1day, 1hr, 1min, 1s" {
 		t.Errorf("FormatSRSandboxDuration(90061) = %q, want %q", got, "1day, 1hr, 1min, 1s")
 	}
