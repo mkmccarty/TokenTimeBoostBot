@@ -94,13 +94,16 @@ func getContractCompletionWatchesForUser(userID string) []contractCompletionWatc
 	return result
 }
 
-func updateContractCompletionWatchesQuietHours(userID string, quietSet bool, startTOD, endTOD int64) int {
+func updateContractCompletionWatchesSettings(userID string, offsetSec int64, quietSet bool, startTOD, endTOD int64) int {
 	matches := getContractCompletionWatchesForUser(userID)
 	if len(matches) == 0 {
 		return 0
 	}
 	nextCheck := time.Now().Add(time.Second).Unix()
 	for _, rec := range matches {
+		if offsetSec > 0 {
+			rec.OffsetSeconds = offsetSec
+		}
 		rec.QuietHoursSet = quietSet
 		if quietSet {
 			rec.QuietStartTOD = startTOD
