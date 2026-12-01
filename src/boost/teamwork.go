@@ -188,6 +188,38 @@ func HandleTeamworkEvalCommand(e *dc.CommandEvent) {
 	}
 }
 
+// applyEstimatedContractDuration updates a contract's StartTime, EstimatedDuration,
+// and EstimatedEndTime from an active coop status calculation.
+func applyEstimatedContractDuration(c *Contract, startTime, nowTime, endTime time.Time, calcSecondsRemaining, contributionRatePerSecond float64, expectedDuration time.Duration) {
+	c.mutex.Lock()
+	defer c.mutex.Unlock()
+
+	if contributionRatePerSecond > 0 &&
+		!math.IsInf(calcSecondsRemaining, 0) &&
+		!math.IsNaN(calcSecondsRemaining) &&
+		calcSecondsRemaining >= 0 {
+		calcDur := endTime.Sub(startTime)
+		if expectedDuration > 0 && calcDur > time.Duration(float64(expectedDuration)*1.5) && startTime.Add(expectedDuration).After(nowTime) {
+			c.EstimatedDuration = expectedDuration
+		} else {
+			c.EstimatedDuration = calcDur
+		}
+		c.EstimatedDurationValid = true
+		c.StartTime = startTime
+		c.EstimatedEndTime = startTime.Add(c.EstimatedDuration)
+		return
+	}
+
+	if expectedDuration > 0 {
+		c.EstimatedDuration = expectedDuration
+		c.EstimatedDurationValid = true
+		c.StartTime = startTime
+		c.EstimatedEndTime = startTime.Add(expectedDuration)
+	} else {
+		c.EstimatedDurationValid = false
+	}
+}
+
 // DownloadCoopStatusTeamwork will download the coop status for a given contract and coop ID
 func DownloadCoopStatusTeamwork(channelID string, contractID string, coopID string, setContractEstimate bool, eeidOverride string) (string, map[string][]TeamworkOutputData, ContractScore) {
 	var dataTimestampStr string
@@ -324,35 +356,11 @@ func DownloadCoopStatusTeamwork(channelID string, contractID string, coopID stri
 		if setContractEstimate {
 			c := FindContractByIDs(channelID, contractID, coopID)
 			if c != nil {
-				c.mutex.Lock()
 				expectedDuration := eiContract.Grade[grade].EstimatedDuration
 				if expectedDuration == 0 {
 					expectedDuration = time.Duration(eiContract.Grade[grade].LengthInSeconds) * time.Second
 				}
-				if contributionRatePerSecond > 0 &&
-					!math.IsInf(calcSecondsRemaining, 0) &&
-					!math.IsNaN(calcSecondsRemaining) &&
-					calcSecondsRemaining >= 0 {
-					calcDur := time.Duration(calcSecondsRemaining) * time.Second
-					if expectedDuration > 0 && calcDur > time.Duration(float64(expectedDuration)*1.5) {
-						c.EstimatedDuration = expectedDuration
-					} else {
-						c.EstimatedDuration = calcDur
-					}
-					c.EstimatedDurationValid = true
-					c.StartTime = startTime
-					c.EstimatedEndTime = startTime.Add(c.EstimatedDuration)
-				} else {
-					if expectedDuration > 0 {
-						c.EstimatedDuration = expectedDuration
-						c.EstimatedDurationValid = true
-						c.StartTime = startTime
-						c.EstimatedEndTime = startTime.Add(expectedDuration)
-					} else {
-						c.EstimatedDurationValid = false
-					}
-				}
-				c.mutex.Unlock()
+				applyEstimatedContractDuration(c, startTime, nowTime, endTime, calcSecondsRemaining, contributionRatePerSecond, expectedDuration)
 			}
 		}
 	}

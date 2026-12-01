@@ -253,3 +253,61 @@ func TestBuildCsEstimateActionRow(t *testing.T) {
 		t.Errorf("expected no action row when no hash and both watches are false")
 	}
 }
+
+func TestApplyEstimatedContractDuration(t *testing.T) {
+	start := time.Date(2026, 11, 30, 17, 0, 0, 0, time.UTC)
+
+	t.Run("mid-contract uses total elapsed plus remaining duration", func(t *testing.T) {
+		now := start.Add(24*time.Hour + 38*time.Minute)
+		remSec := (24*time.Hour + 8*time.Minute).Seconds()
+		end := now.Add(time.Duration(remSec) * time.Second)
+		expectedDur := 48 * time.Hour
+
+		c := &Contract{}
+		applyEstimatedContractDuration(c, start, now, end, remSec, 1e12, expectedDur)
+
+		if !c.EstimatedDurationValid {
+			t.Fatalf("expected EstimatedDurationValid=true")
+		}
+		if !c.EstimatedEndTime.Equal(end) {
+			t.Errorf("EstimatedEndTime = %v, want %v", c.EstimatedEndTime, end)
+		}
+		if wantDur := end.Sub(start); c.EstimatedDuration != wantDur {
+			t.Errorf("EstimatedDuration = %v, want %v", c.EstimatedDuration, wantDur)
+		}
+	})
+
+	t.Run("early contract before boost falls back to expectedDuration when still in future", func(t *testing.T) {
+		now := start.Add(30 * time.Minute)
+		remSec := (500 * time.Hour).Seconds()
+		end := now.Add(time.Duration(remSec) * time.Second)
+		expectedDur := 24 * time.Hour
+
+		c := &Contract{}
+		applyEstimatedContractDuration(c, start, now, end, remSec, 1e9, expectedDur)
+
+		if c.EstimatedDuration != expectedDur {
+			t.Errorf("EstimatedDuration = %v, want %v", c.EstimatedDuration, expectedDur)
+		}
+		if wantEnd := start.Add(expectedDur); !c.EstimatedEndTime.Equal(wantEnd) {
+			t.Errorf("EstimatedEndTime = %v, want %v", c.EstimatedEndTime, wantEnd)
+		}
+	})
+
+	t.Run("slow contract past expectedDuration does not clamp EstimatedEndTime into the past", func(t *testing.T) {
+		now := start.Add(30 * time.Hour)
+		remSec := (20 * time.Hour).Seconds()
+		end := now.Add(time.Duration(remSec) * time.Second)
+		expectedDur := 24 * time.Hour
+
+		c := &Contract{}
+		applyEstimatedContractDuration(c, start, now, end, remSec, 1e12, expectedDur)
+
+		if !c.EstimatedEndTime.Equal(end) {
+			t.Errorf("EstimatedEndTime = %v, want %v (must not clamp into past)", c.EstimatedEndTime, end)
+		}
+		if wantDur := 50 * time.Hour; c.EstimatedDuration != wantDur {
+			t.Errorf("EstimatedDuration = %v, want %v", c.EstimatedDuration, wantDur)
+		}
+	})
+}
