@@ -260,13 +260,12 @@ func applyIdealStoneMix(as *artifactSet, layingRate, shippingRate, everyoneDefle
 	bestI := 0
 	var bestLR, bestSR float64
 	for i := 0; i <= as.stones; i++ {
-		stoneLayRate := layingRate
+		stoneLayRate := layingRate * math.Pow(stoneBonusIncrease, float64(i))
+		stoneShipRate := shippingRate * math.Pow(stoneBonusIncrease, float64(as.stones-i))
 		if !privateFarm {
-			stoneLayRate *= (1 + (everyoneDeflectorPercent-as.deflector.percent)/100.0)
+			stoneLayRate *= (1 + (everyoneDeflectorPercent-as.deflector.percent)/100.0) * as.colleggBuffs.ELR
+			stoneShipRate *= as.colleggBuffs.SR
 		}
-		stoneLayRate *= math.Pow(stoneBonusIncrease, float64(i)) * as.colleggBuffs.ELR * as.colleggBuffs.Hab
-
-		stoneShipRate := shippingRate * math.Pow(stoneBonusIncrease, float64((as.stones-i))) * as.colleggBuffs.SR
 
 		bestMin := min(stoneLayRate, stoneShipRate)
 		if bestMin > bestTotal {
@@ -284,13 +283,12 @@ func applyIdealStoneMix(as *artifactSet, layingRate, shippingRate, everyoneDefle
 	chosenSR := bestSR
 
 	if tStones >= 0 && tStones <= as.stones && bestTotal > 0 {
-		stoneLayRate := layingRate
+		stoneLayRate := layingRate * math.Pow(stoneBonusIncrease, float64(tStones))
+		stoneShipRate := shippingRate * math.Pow(stoneBonusIncrease, float64(as.stones-tStones))
 		if !privateFarm {
-			stoneLayRate *= (1 + (everyoneDeflectorPercent-as.deflector.percent)/100.0)
+			stoneLayRate *= (1 + (everyoneDeflectorPercent-as.deflector.percent)/100.0) * as.colleggBuffs.ELR
+			stoneShipRate *= as.colleggBuffs.SR
 		}
-		stoneLayRate *= math.Pow(stoneBonusIncrease, float64(tStones)) * as.colleggBuffs.ELR * as.colleggBuffs.Hab
-
-		stoneShipRate := shippingRate * math.Pow(stoneBonusIncrease, float64((as.stones-tStones))) * as.colleggBuffs.SR
 
 		playerMin := min(stoneLayRate, stoneShipRate)
 		// Check if player's mix is within 1e-7 relative difference of the maximum rate
@@ -798,21 +796,27 @@ func renderCoopStatusStones(channelID string, contractID string, coopStatus *ei.
 			continue
 		}
 		isDeparted := as.name == "[departed]" || as.nameRaw == "[departed]"
-		// need to reduce the farm population by the gusset percent
-		unmodifiedPop := as.farmPopulation / (1 + as.gusset.percent/100.0)
-		as.baseLayingRate = as.userLayRate * min(unmodifiedPop, as.baseHab) * 3600.0 / 1e15
+		if as.baseHab > 0 {
+			as.baseLayingRate = as.userLayRate * as.farmPopulation * 3600.0 / 1e15
+		} else {
+			as.baseLayingRate = 0
+		}
 
-		layingRate := (as.baseLayingRate) * (1 + as.metronome.percent/100.0) * (1 + as.gusset.percent/100.0) * eiContract.Grade[grade].ModifierELR
+		layingRate := as.baseLayingRate * (1 + as.metronome.percent/100.0) * eiContract.Grade[grade].ModifierELR
 		shippingRate := (as.baseShippingRate) * (1 + as.compass.percent/100.0) * eiContract.Grade[grade].ModifierSR
 
 		privateFarm := false
 		// Determine Colleggtible Increase
 		if as.fallbackCollegg {
-			collegHab := as.farmCapacity / (as.baseHab * (1 + as.gusset.percent/100.0))
-			if collegHab < 1.00 {
-				collegHab = 1.00
+			if as.baseHab > 0.0 {
+				collegHab := as.farmCapacity / (as.baseHab * (1 + as.gusset.percent/100.0))
+				if collegHab < 1.00 {
+					collegHab = 1.00
+				}
+				as.colleggBuffs.Hab = math.Round(collegHab*precisionConst) / precisionConst
+			} else {
+				as.colleggBuffs.Hab = 1.0
 			}
-			as.colleggBuffs.Hab = math.Round(collegHab*precisionConst) / precisionConst
 		}
 		if maxColleggtibleHab > 1.0 {
 			roundedCollegHab := math.Round(as.colleggBuffs.Hab*precisionConst) / precisionConst
@@ -833,7 +837,7 @@ func renderCoopStatusStones(channelID string, contractID string, coopStatus *ei.
 		stoneLayRateNow *= math.Pow(1.02, float64(as.tachStones[ei.ArtifactSpec_INFERIOR]))
 		stoneLayRateNow *= math.Pow(1.04, float64(as.tachStones[ei.ArtifactSpec_LESSER]))
 		stoneLayRateNow *= math.Pow(1.05, float64(as.tachStones[ei.ArtifactSpec_NORMAL]))
-		chickELR := as.elr * as.farmPopulation * eiContract.Grade[grade].ModifierHabCap * 3600.0 / 1e15
+		chickELR := as.elr * as.farmPopulation * 3600.0 / 1e15
 
 		if stoneLayRateNow == 0.0 {
 			privateFarm = true
@@ -842,8 +846,8 @@ func renderCoopStatusStones(channelID string, contractID string, coopStatus *ei.
 			layingRate = stoneLayRateNow
 		}
 		if as.fallbackCollegg {
-			if stoneLayRateNow > 0.0 && as.colleggBuffs.Hab > 0.0 {
-				collegELR := chickELR / (stoneLayRateNow * as.colleggBuffs.Hab)
+			if stoneLayRateNow > 0.0 {
+				collegELR := chickELR / stoneLayRateNow
 				as.colleggBuffs.ELR = math.Round(collegELR*precisionConst) / precisionConst
 			} else {
 				as.colleggBuffs.ELR = 1.0
@@ -904,10 +908,12 @@ func renderCoopStatusStones(channelID string, contractID string, coopStatus *ei.
 		stoneBonusIncrease := applyIdealStoneMix(&as, layingRate, shippingRate, everyoneDeflectorPercent, privateFarm, artifactPercentLevels)
 
 		for i := 0; i <= as.stones; i++ {
-			stoneLayRate := layingRate * (1 + (everyoneDeflectorPercent-as.deflector.percent)/100.0)
-			stoneLayRate = stoneLayRate * math.Pow(1.05, float64(i)) * as.colleggBuffs.ELR * as.colleggBuffs.Hab
-
-			stoneShipRate := shippingRate * math.Pow(1.05, float64((as.stones-i))) * as.colleggBuffs.SR
+			stoneLayRate := layingRate * math.Pow(1.05, float64(i))
+			stoneShipRate := shippingRate * math.Pow(1.05, float64(as.stones-i))
+			if !privateFarm {
+				stoneLayRate *= (1 + (everyoneDeflectorPercent-as.deflector.percent)/100.0) * as.colleggBuffs.ELR
+				stoneShipRate *= as.colleggBuffs.SR
+			}
 
 			soloData := []string{
 				bottools.FitString(as.name, 12, bottools.StringAlignRight),
