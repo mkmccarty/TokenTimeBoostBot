@@ -62,7 +62,7 @@ func TestCalculateVirtueSiloNotifyAt(t *testing.T) {
 			quietSet:     true,
 			startTOD:     startTOD,
 			endTOD:       endTOD,
-			wantNotifyAt: time.Date(2026, 11, 21, 21, 45, 0, 0, loc),
+			wantNotifyAt: time.Date(2026, 11, 21, 21, 30, 0, 0, loc),
 			wantAdjusted: true,
 		},
 		{
@@ -71,7 +71,7 @@ func TestCalculateVirtueSiloNotifyAt(t *testing.T) {
 			quietSet:     true,
 			startTOD:     startTOD,
 			endTOD:       endTOD,
-			wantNotifyAt: time.Date(2026, 11, 21, 21, 45, 0, 0, loc),
+			wantNotifyAt: time.Date(2026, 11, 21, 21, 30, 0, 0, loc),
 			wantAdjusted: true,
 		},
 		{
@@ -80,7 +80,7 @@ func TestCalculateVirtueSiloNotifyAt(t *testing.T) {
 			quietSet:     true,
 			startTOD:     startTOD,
 			endTOD:       endTOD,
-			wantNotifyAt: time.Date(2026, 11, 21, 21, 45, 0, 0, loc),
+			wantNotifyAt: time.Date(2026, 11, 21, 21, 30, 0, 0, loc),
 			wantAdjusted: true,
 		},
 		{
@@ -107,7 +107,7 @@ func TestCalculateVirtueSiloNotifyAt(t *testing.T) {
 			quietSet:     true,
 			startTOD:     5 * 3600,
 			endTOD:       13 * 3600,
-			wantNotifyAt: time.Date(2026, 11, 22, 4, 45, 0, 0, loc),
+			wantNotifyAt: time.Date(2026, 11, 22, 4, 30, 0, 0, loc),
 			wantAdjusted: true,
 		},
 		{

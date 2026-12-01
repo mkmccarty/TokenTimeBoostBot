@@ -580,7 +580,7 @@ func appendTimerWatchesSection(sb *strings.Builder, now time.Time, virtueSilo *v
 	}
 
 	if anyQuiet {
-		sb.WriteString("-# Watches falling inside quiet hours notify 15m before quiet hours start.\n")
+		sb.WriteString("-# Watches falling inside quiet hours notify before quiet hours start using their configured offset.\n")
 	}
 }
 
@@ -1094,6 +1094,28 @@ func HandleClear(e *dc.ComponentEvent) {
 	renderStatusPage(e, userID, 0, false)
 }
 
+func buildWatchOffsetOptions(selectedSec int64) []dc.SelectOption {
+	intervals := []struct {
+		label string
+		sec   int64
+	}{
+		{"5 minutes", 5 * 60},
+		{"10 minutes", 10 * 60},
+		{"15 minutes", 15 * 60},
+		{"30 minutes", 30 * 60},
+	}
+	opts := make([]dc.SelectOption, 0, len(intervals))
+	for _, iv := range intervals {
+		opts = append(opts, dc.SelectOption{
+			Label:       iv.label,
+			Value:       strconv.FormatInt(iv.sec, 10),
+			Description: fmt.Sprintf("Notify %s before silo/contract watch triggers", bottools.FmtDuration(time.Duration(iv.sec)*time.Second)),
+			Default:     selectedSec == iv.sec,
+		})
+	}
+	return opts
+}
+
 func buildWatchQuietHoursPrompt(targetUserID string, offsetSec int64, startVal, endVal string, refTime time.Time) []dc.LayoutComponent {
 	if offsetSec <= 0 {
 		offsetSec = defaultContractSiloOffsetSec
@@ -1128,7 +1150,7 @@ func buildWatchQuietHoursPrompt(targetUserID string, offsetSec int64, startVal, 
 	minValues := 1
 	return []dc.LayoutComponent{
 		dc.TextDisplay{
-			Content: fmt.Sprintf("Configure your **Notification Offset (%s)** and **Quiet Hours** for silo and contract completion watches. Watches that would normally fire during quiet hours will notify 15m before quiet hours start. Saving updates your defaults and all currently active silo & contract completion watches.", offsetLabel) + quietText,
+			Content: fmt.Sprintf("Configure your **Notification Offset (%s)** and **Quiet Hours** for silo and contract completion watches. Watches that would normally fire during quiet hours will notify **%s** before quiet hours start. Saving updates your defaults and all currently active silo & contract completion watches.", offsetLabel, offsetLabel) + quietText,
 		},
 		dc.ActionRow{
 			Components: []dc.InteractiveComponent{
@@ -1137,7 +1159,7 @@ func buildWatchQuietHoursPrompt(targetUserID string, offsetSec int64, startVal, 
 					Placeholder: "Notification Offset",
 					MinValues:   &minValues,
 					MaxValues:   1,
-					Options:     buildContractSiloOffsetOptions(offsetSec),
+					Options:     buildWatchOffsetOptions(offsetSec),
 				},
 			},
 		},

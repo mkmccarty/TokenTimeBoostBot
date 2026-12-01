@@ -92,14 +92,19 @@ func nextQuietWindow(now time.Time, startTOD, endTOD int64) (time.Time, time.Tim
 }
 
 // calculateVirtueSiloNotifyAt returns the scheduled notification time, shifting
-// to 15 minutes before quiet hours start if the normal watch falls inside them.
+// to offsetSeconds (or 15 minutes if unset) before quiet hours start if the
+// normal watch falls inside them.
 func calculateVirtueSiloNotifyAt(siloExpiry time.Time, offsetSeconds int64, quietHoursSet bool, quietStartTOD, quietEndTOD int64) (notifyAt, normalNotifyAt time.Time, adjusted bool) {
 	normalNotifyAt = siloExpiry.Add(-time.Duration(offsetSeconds) * time.Second)
 	if !quietHoursSet || quietStartTOD == quietEndTOD {
 		return normalNotifyAt, normalNotifyAt, false
 	}
+	lead := time.Duration(offsetSeconds) * time.Second
+	if lead <= 0 {
+		lead = virtueSiloQuietLeadTime
+	}
 	if qStart, _, inQuiet := findContainingQuietWindow(normalNotifyAt, quietStartTOD, quietEndTOD); inQuiet {
-		return qStart.Add(-virtueSiloQuietLeadTime), normalNotifyAt, true
+		return qStart.Add(-lead), normalNotifyAt, true
 	}
 	return normalNotifyAt, normalNotifyAt, false
 }
@@ -398,13 +403,14 @@ func HandleVirtueSilosConfirm(client dc.Client, e *dc.ComponentEvent) {
 	}
 	scheduleVirtueSiloTimer(rec)
 
+	offsetLabel := bottools.FmtDuration(time.Duration(offsetSec) * time.Second)
 	accountLabel := siloWatchAccountLabel(targetUserID, e.UserID(), "")
 	confirmMsg := fmt.Sprintf("✅ **Confirmed:** %s Virtue silo watch%s enabled for **%s** before your silos run out.",
-		ei.GetBotEmojiMarkdown("silo"), accountLabel, bottools.FmtDuration(time.Duration(offsetSec)*time.Second))
+		ei.GetBotEmojiMarkdown("silo"), accountLabel, offsetLabel)
 	if rec.QuietHoursSet {
 		qStart, qEnd := nextQuietWindow(time.Now(), rec.QuietStartTOD, rec.QuietEndTOD)
-		confirmMsg += fmt.Sprintf(" Quiet hours set to <t:%d:t>–<t:%d:t> (will notify 15m before quiet hours if a watch falls inside).",
-			qStart.Unix(), qEnd.Unix())
+		confirmMsg += fmt.Sprintf(" Quiet hours set to <t:%d:t>–<t:%d:t> (will notify %s before quiet hours if a watch falls inside).",
+			qStart.Unix(), qEnd.Unix(), offsetLabel)
 	}
 
 	kept := e.MessageComponentsWithoutActionRows()
@@ -718,7 +724,7 @@ func buildVirtueSilosPrompt(targetUserID, startVal, endVal string, refTime time.
 			siloExpiry := lastSaved.Add(time.Duration(siloMinutes) * time.Minute)
 			notifyAt, normalNotifyAt, adjusted := calculateVirtueSiloNotifyAt(siloExpiry, offsetSec, quietValid, startTOD, endTOD)
 			if adjusted {
-				exampleText = fmt.Sprintf("\n\nBased on your last sync, your silos expire <t:%d:R> (<t:%d:t>). Since a normal **30m** watch (<t:%d:t>) falls within your quiet hours, we would set your silo watch 15m before quiet hours at <t:%d:t> (<t:%d:R>).",
+				exampleText = fmt.Sprintf("\n\nBased on your last sync, your silos expire <t:%d:R> (<t:%d:t>). Since a normal **30m** watch (<t:%d:t>) falls within your quiet hours, we would set your silo watch 30m before quiet hours at <t:%d:t> (<t:%d:R>).",
 					siloExpiry.Unix(), siloExpiry.Unix(), normalNotifyAt.Unix(), notifyAt.Unix(), notifyAt.Unix())
 			} else {
 				exampleText = fmt.Sprintf("\n\nBased on your last sync, your silos expire <t:%d:R> (<t:%d:t>), so you would be notified around <t:%d:t> (<t:%d:R>).",
