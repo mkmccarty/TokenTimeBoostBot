@@ -384,14 +384,6 @@ type srSimPlayer struct {
 	boostPlan  srBoostPlan
 }
 
-func (p *srSimPlayer) updateChickens() {
-	increase := p.ihr * 12.0 * p.boostMulti / 60.0
-	p.chickens = math.Min(p.chickens+increase, p.maxChickens)
-	if p.chickens == p.maxChickens {
-		p.maxHab = true
-	}
-}
-
 func (p *srSimPlayer) updateDeliveryRate() {
 	p.layRate = p.chickens * srBaseELRPerChicken * (1.0 + p.otherDefl/100.0)
 	p.shipRate = p.baseShip
@@ -499,14 +491,6 @@ func (p *srSimPlayer) isSettled() bool {
 		return true
 	}
 	return p.swapped && p.deliveryRate >= p.maxDeliveryRate*(1.0-1e-9)
-}
-
-func (p *srSimPlayer) capAtSwapTarget(prevChickens float64) {
-	target := p.chickensNeeded
-	if prevChickens < target && p.chickens > target {
-		p.chickens = target
-		p.maxHab = target >= p.maxChickens
-	}
 }
 
 func (p *srSimPlayer) updateArtis() {
@@ -849,7 +833,7 @@ func srBoostStages(player *srSimPlayer, staged bool) []srBoostStage {
 	boostTokens := total - mirror
 	var steps []int
 	switch {
-	case !staged || !(boostTokens > 0 && boostTokens <= 12):
+	case !staged || boostTokens <= 0 || boostTokens > 12:
 		steps = []int{boostTokens}
 	case boostTokens <= 2:
 		steps = []int{boostTokens}
@@ -1298,108 +1282,6 @@ func srSimUpdateRateEvent(
 		state.eggsDelivered = coopEggs()
 		boostWhoCan()
 		state.allMaxHabs = allSettled()
-	}
-
-	return state
-}
-
-func srSimUpdateRate(players []*srSimPlayer, cfg SRSandboxConfig, state srSimState, totalDeflector *float64, simTime float64, crtFlag bool) srSimState {
-	timeToTokenGift := cfg.MinPerTokenGift * 60.0
-	if timeToTokenGift <= 0 {
-		timeToTokenGift = 13.0 * 60.0
-	}
-	tokenTimer := math.Max(cfg.TokenTimerMinutes*60.0, 1.0)
-	gg := 1.0
-	if cfg.GG {
-		gg = 2.0
-	}
-	numPlayers := len(players)
-
-	state.eggsDelivered = 0
-	for _, p := range players {
-		state.eggsDelivered += p.eggsDelivered
-	}
-
-	isActive := func(p *srSimPlayer) bool {
-		return !crtFlag || p.isCreator
-	}
-
-	for state.eggsDelivered < cfg.TargetEggAmount && state.tElapsed < simTime && !state.allMaxHabs {
-		totNotMaxHabs := 0
-		*totalDeflector = 0
-		updateOtherDefl := false
-
-		for _, player := range players {
-			if !player.isSettled() {
-				totNotMaxHabs++
-			}
-			if !player.isSettled() && (!crtFlag || player.isCreator) {
-				prevChickens := player.chickens
-				player.updateChickens()
-				if cfg.EarlySwap {
-					player.capAtSwapTarget(prevChickens)
-				}
-
-				if player.swapped {
-					player.applyRates(player.calcLaySetRates(player.chickens))
-				} else {
-					player.updateDeliveryRate()
-					hitSwapTarget := cfg.EarlySwap && player.chickens >= player.chickensNeeded
-					if player.maxHab || hitSwapTarget {
-						player.swapToLaySet(state.tElapsed, cfg.DurationSeconds)
-						updateOtherDefl = true
-					}
-				}
-			}
-			*totalDeflector += player.deflectorPercent
-			player.updateEggsDelivered(state.updateRate)
-			player.updateBTV(state.updateRate, cfg.CxpToggle)
-		}
-
-		if updateOtherDefl {
-			for _, player := range players {
-				player.otherDefl = *totalDeflector - player.deflectorPercent
-			}
-			for index, player := range players {
-				if !crtFlag || player.isCreator {
-					srCalcRate(index, player.chickens, players)
-					player.deliveryRate = math.Min(player.layRate, player.shipRate)
-				}
-			}
-			if cfg.EarlySwap {
-				for _, player := range players {
-					player.updateSwapTarget()
-				}
-			}
-		}
-
-		state.allMaxHabs = totNotMaxHabs == 0
-
-		totTokens := int(math.Floor(state.tElapsed*float64(numPlayers)/timeToTokenGift) * gg)
-		totTokens += int(math.Floor(state.tElapsed/tokenTimer)) + int(math.Floor(math.Max(state.tElapsed-cfg.JoinDelaySeconds, 0)/tokenTimer))*(numPlayers-1)
-
-		if !state.allBoosting {
-			srFireBoostStages(
-				players,
-				&state,
-				state.tElapsed,
-				isActive,
-				func(cost int) bool {
-					return cost <= totTokens-state.tokensUsed
-				},
-				cfg.DurationSeconds,
-				math.MaxInt,
-			)
-		}
-
-		state.eggsDelivered = 0
-		for _, player := range players {
-			if !crtFlag || player.isCreator {
-				state.eggsDelivered += player.eggsDelivered
-			}
-		}
-
-		state.tElapsed += state.updateRate
 	}
 
 	return state
