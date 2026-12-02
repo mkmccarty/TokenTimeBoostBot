@@ -106,7 +106,9 @@ func buildStatusMessage(userID, channelID string) string {
 		b.WriteString("- None\n")
 	} else {
 		for _, altID := range linkedAlts {
-			b.WriteString("- " + formatStatusAltDetail(altID) + "\n")
+			b.WriteString("- ")
+			b.WriteString(formatStatusAltDetail(altID))
+			b.WriteString("\n")
 		}
 	}
 
