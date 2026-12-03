@@ -477,6 +477,88 @@ func TestRegularEstimateHabPopulationScaling(t *testing.T) {
 	}
 }
 
+func TestTestContractTimeComparison(t *testing.T) {
+	cmd := GetSlashTestContractTime("test-contract-time")
+	if cmd.Name != "test-contract-time" {
+		t.Errorf("expected command name test-contract-time, got %q", cmd.Name)
+	}
+	if cmd.GuildID == "" {
+		t.Errorf("expected home-server GuildID to be set on test-contract-time command")
+	}
+	if cmd.DefaultMemberPermissions != nil {
+		t.Errorf("expected DefaultMemberPermissions to be nil so anyone on the home guild can use it, got %v", *cmd.DefaultMemberPermissions)
+	}
+
+	origEggMap := ei.CustomEggMap
+	t.Cleanup(func() {
+		ei.CustomEggMap = origEggMap
+		ei.SetColleggtibleValues()
+	})
+	ei.CustomEggMap = map[string]*ei.EggIncCustomEgg{
+		"test-elr-1": {ID: "test-elr-1", Dimension: ei.GameModifier_EGG_LAYING_RATE, DimensionValue: []float64{1.05}},
+		"test-elr-2": {ID: "test-elr-2", Dimension: ei.GameModifier_EGG_LAYING_RATE, DimensionValue: []float64{1.05}},
+		"test-sr-1":  {ID: "test-sr-1", Dimension: ei.GameModifier_SHIPPING_CAPACITY, DimensionValue: []float64{1.05}},
+		"test-sr-2":  {ID: "test-sr-2", Dimension: ei.GameModifier_SHIPPING_CAPACITY, DimensionValue: []float64{1.05}},
+		"test-hab-1": {ID: "test-hab-1", Dimension: ei.GameModifier_HAB_CAPACITY, DimensionValue: []float64{1.05}},
+		"test-ihr-1": {ID: "test-ihr-1", Dimension: ei.GameModifier_INTERNAL_HATCHERY_RATE, DimensionValue: []float64{1.05}},
+	}
+	ei.SetColleggtibleValues()
+
+	if ei.EggIncContractsAll == nil {
+		ei.EggIncContractsAll = make(map[string]ei.EggIncContract)
+	}
+	c := ei.EggIncContract{
+		ID:              "test-compare-long",
+		Name:            "Long Compare Test",
+		EggName:         "medical",
+		MaxCoopSize:     5,
+		LengthInSeconds: 7 * 86400,
+		MinutesPerToken: 60,
+		ChickenRuns:     4,
+		TargetAmount:    []float64{500e15},
+		ModifierSR:      1.0,
+		ModifierELR:     1.0,
+		ModifierHabCap:  1.0,
+		ModifierIHR:     1.0,
+		ContractVersion: 2,
+		SeasonalScoring: ei.SeasonalScoringNerfed,
+		Grade: func() []ei.ContractGrade {
+			g := make([]ei.ContractGrade, 6)
+			g[ei.Contract_GRADE_AAA] = ei.ContractGrade{
+				TargetAmount:    []float64{500e15},
+				LengthInSeconds: 7 * 86400,
+			}
+			return g
+		}(),
+	}
+	est := getContractDurationEstimate(c, c.TargetAmount[0], float64(c.MaxCoopSize), c.LengthInSeconds,
+		c.ModifierSR, c.ModifierELR, c.ModifierHabCap, false, DefaultLeggyTE)
+	c.EstimatedDuration = est.Upper
+	c.EstimatedDurationLower = est.Lower
+	c.EstimatedDurationMax = est.Max
+	c.EstimatedDurationSIAB = est.SIAB
+	c.EstimatedDurationMaxGG = est.MaxGG
+	c.EstimatedDurationSIABGG = est.SIABGG
+	ei.EggIncContractsAll[c.ID] = c
+
+	out := GetTestContractEstimateComparison(c.ID, true, true)
+	for _, want := range []string{
+		"Long Compare Test",
+		"SR Sandbox On-Demand Comparison",
+		"Upper (basic)",
+		"Lower (solid)",
+		"Leggy SIAB",
+		"Leggy GG",
+		"Leggy SR Sandbox:",
+		"P0 (Creator):",
+		"Sink:",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("expected comparison output to contain %q, got:\n%s", want, out)
+		}
+	}
+}
+
 /*
 func TestQuantBlitzEstimate(t *testing.T) {
 	LoadContractData("../../ttbb-data/ei-contracts.json")
