@@ -5,9 +5,30 @@ import (
 	"image/png"
 	"math"
 	"testing"
+
+	"github.com/mkmccarty/TokenTimeBoostBot/src/ei"
 )
 
+func setupTestColleggtibles(t *testing.T) {
+	t.Helper()
+	origMap := ei.CustomEggMap
+	t.Cleanup(func() {
+		ei.CustomEggMap = origMap
+		ei.SetColleggtibleValues()
+	})
+	ei.CustomEggMap = map[string]*ei.EggIncCustomEgg{
+		"test-elr-1": {ID: "test-elr-1", Dimension: ei.GameModifier_EGG_LAYING_RATE, DimensionValue: []float64{1.05}},
+		"test-elr-2": {ID: "test-elr-2", Dimension: ei.GameModifier_EGG_LAYING_RATE, DimensionValue: []float64{1.05}},
+		"test-sr-1":  {ID: "test-sr-1", Dimension: ei.GameModifier_SHIPPING_CAPACITY, DimensionValue: []float64{1.05}},
+		"test-sr-2":  {ID: "test-sr-2", Dimension: ei.GameModifier_SHIPPING_CAPACITY, DimensionValue: []float64{1.05}},
+		"test-hab-1": {ID: "test-hab-1", Dimension: ei.GameModifier_HAB_CAPACITY, DimensionValue: []float64{1.05}},
+		"test-ihr-1": {ID: "test-ihr-1", Dimension: ei.GameModifier_INTERNAL_HATCHERY_RATE, DimensionValue: []float64{1.05}},
+	}
+	ei.SetColleggtibleValues()
+}
+
 func TestRunSRSandboxSimulationBasicCoop(t *testing.T) {
+	setupTestColleggtibles(t)
 	cfg := SRSandboxConfig{
 		ContractName:      "Test Speedrun",
 		CRTRun:            true,
@@ -107,6 +128,7 @@ func TestRunSRSandboxSimulationBasicCoop(t *testing.T) {
 }
 
 func TestRunSRSandboxSimulationWithSIAB(t *testing.T) {
+	setupTestColleggtibles(t)
 	// Player 0 equips T4L SIAB in Metro slot (index 11) and swaps mid-contract.
 	cfg := SRSandboxConfig{
 		ContractName:      "SIAB Test",
@@ -200,6 +222,7 @@ func TestRunSRSandboxSimulationFailure(t *testing.T) {
 }
 
 func TestRunSRSandboxSimulationLegacySinkMirrorCreator(t *testing.T) {
+	setupTestColleggtibles(t)
 	cfg := SRSandboxConfig{
 		ContractName:      "Legacy Staged Test",
 		CRTRun:            true,
@@ -280,5 +303,61 @@ func TestFormatSRSandboxHelpers(t *testing.T) {
 	}
 	if got := UnescapeDiscordMarkdown(`Is\_a\_plant\*`); got != `Is_a_plant*` {
 		t.Errorf("UnescapeDiscordMarkdown = %q, want %q", got, `Is_a_plant*`)
+	}
+}
+
+func TestRunSRSandboxDynamicColleggtibles(t *testing.T) {
+	origMap := ei.CustomEggMap
+	t.Cleanup(func() {
+		ei.CustomEggMap = origMap
+		ei.SetColleggtibleValues()
+	})
+
+	cfg := SRSandboxConfig{
+		ContractName:      "Dynamic Colleggtibles Test",
+		CRTRun:            true,
+		TokenToggle:       true,
+		CxpToggle:         true,
+		JoinDelaySeconds:  20,
+		MinPerTokenGift:   13,
+		DurationSeconds:   7 * 86400,
+		TargetEggAmount:   500e15,
+		TokenTimerMinutes: 60,
+		ModifierType:      SRSandboxModHabSpace,
+		ModifierMult:      1.0,
+		BTVTarget:         1.875,
+		Players: []SRSandboxPlayerInput{
+			{Name: "Player 0", Tokens: 5, TE: 50, Colleggtible: true, Creator: true},
+			{Name: "Player 1", Tokens: 5, TE: 50, Colleggtible: true},
+			{Name: "Player 2", Tokens: 5, TE: 50, Colleggtible: true},
+			{Name: "Player 3", Tokens: 5, TE: 50, Colleggtible: true, Sink: true},
+		},
+	}
+
+	// Baseline with default identity colleggtibles (1.0)
+	ei.CustomEggMap = map[string]*ei.EggIncCustomEgg{}
+	ei.SetColleggtibleValues()
+	baseRes := RunSRSandboxSimulation(cfg)
+
+	// Add higher dynamic colleggtibles (e.g. a future 1.20x ELR, 1.20x SR, 1.15x Hab, 1.15x IHR)
+	ei.CustomEggMap = map[string]*ei.EggIncCustomEgg{
+		"test-elr": {ID: "test-elr", Dimension: ei.GameModifier_EGG_LAYING_RATE, DimensionValue: []float64{1.20}},
+		"test-sr":  {ID: "test-sr", Dimension: ei.GameModifier_SHIPPING_CAPACITY, DimensionValue: []float64{1.20}},
+		"test-hab": {ID: "test-hab", Dimension: ei.GameModifier_HAB_CAPACITY, DimensionValue: []float64{1.15}},
+		"test-ihr": {ID: "test-ihr", Dimension: ei.GameModifier_INTERNAL_HATCHERY_RATE, DimensionValue: []float64{1.15}},
+	}
+	ei.SetColleggtibleValues()
+	boostedRes := RunSRSandboxSimulation(cfg)
+
+	if boostedRes.CoopRate <= baseRes.CoopRate {
+		t.Errorf("expected higher CoopRate with larger dynamic colleggtibles: boosted=%.3e <= base=%.3e", boostedRes.CoopRate, baseRes.CoopRate)
+	}
+	if boostedRes.CompletionTime >= baseRes.CompletionTime {
+		t.Errorf("expected faster CompletionTime with larger dynamic colleggtibles: boosted=%.1fs >= base=%.1fs", boostedRes.CompletionTime, baseRes.CompletionTime)
+	}
+	habMult := 1.15
+	wantMaxChickens := math.Floor(srBaseChickens * 1.25 * habMult)
+	if boostedRes.Players[0].MaxChickens != wantMaxChickens {
+		t.Errorf("MaxChickens = %.0f, want %.0f", boostedRes.Players[0].MaxChickens, wantMaxChickens)
 	}
 }

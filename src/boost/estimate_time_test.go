@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mkmccarty/TokenTimeBoostBot/src/bottools"
 	"github.com/mkmccarty/TokenTimeBoostBot/src/ei"
 )
 
@@ -291,6 +292,188 @@ func TestGetContractEstimateString(t *testing.T) {
 	}
 	if !strings.Contains(resBoth, "CS:**130000**") {
 		t.Errorf("expected GG scoring CS:130000 when both are true, got: %s", resBoth)
+	}
+}
+
+func TestShortContractSRSandboxParity(t *testing.T) {
+	origEggMap := ei.CustomEggMap
+	t.Cleanup(func() {
+		ei.CustomEggMap = origEggMap
+		ei.SetColleggtibleValues()
+	})
+	ei.CustomEggMap = map[string]*ei.EggIncCustomEgg{
+		"test-elr-1": {ID: "test-elr-1", Dimension: ei.GameModifier_EGG_LAYING_RATE, DimensionValue: []float64{1.05}},
+		"test-elr-2": {ID: "test-elr-2", Dimension: ei.GameModifier_EGG_LAYING_RATE, DimensionValue: []float64{1.05}},
+		"test-sr-1":  {ID: "test-sr-1", Dimension: ei.GameModifier_SHIPPING_CAPACITY, DimensionValue: []float64{1.05}},
+		"test-sr-2":  {ID: "test-sr-2", Dimension: ei.GameModifier_SHIPPING_CAPACITY, DimensionValue: []float64{1.05}},
+		"test-hab-1": {ID: "test-hab-1", Dimension: ei.GameModifier_HAB_CAPACITY, DimensionValue: []float64{1.05}},
+		"test-ihr-1": {ID: "test-ihr-1", Dimension: ei.GameModifier_INTERNAL_HATCHERY_RATE, DimensionValue: []float64{1.05}},
+	}
+	ei.SetColleggtibleValues()
+
+	if ei.EggIncContractsAll == nil {
+		ei.EggIncContractsAll = make(map[string]ei.EggIncContract)
+	}
+
+	qb := ei.EggIncContract{
+		ID:              "quant-blitz",
+		Name:            "Quantum Blitz",
+		EggName:         "quantum",
+		MaxCoopSize:     3,
+		LengthInSeconds: 1800,
+		MinutesPerToken: 3,
+		ChickenRuns:     2,
+		TargetAmount:    []float64{1.4e9, 1.5e13, 1.3e14},
+		ModifierSR:      1.0,
+		ModifierELR:     1.0,
+		ModifierHabCap:  1.0,
+		ModifierIHR:     1.0,
+		ContractVersion: 2,
+		SeasonalScoring: ei.SeasonalScoringNerfed,
+		Grade: func() []ei.ContractGrade {
+			g := make([]ei.ContractGrade, 6)
+			g[ei.Contract_GRADE_AAA] = ei.ContractGrade{
+				TargetAmount:    []float64{1.4e9, 1.5e13, 1.3e14},
+				LengthInSeconds: 1800,
+			}
+			return g
+		}(),
+	}
+
+	est := getContractDurationEstimate(qb, qb.TargetAmount[len(qb.TargetAmount)-1], float64(qb.MaxCoopSize), qb.LengthInSeconds,
+		qb.ModifierSR, qb.ModifierELR, qb.ModifierHabCap, false, DefaultLeggyTE)
+
+	// Verify ordering: MaxGG < Max <= Lower < Upper < 30m
+	if est.Lower >= est.Upper {
+		t.Errorf("expected lower (%v) < upper (%v)", est.Lower, est.Upper)
+	}
+	if est.Max >= est.Lower {
+		t.Errorf("expected max (%v) < lower (%v)", est.Max, est.Lower)
+	}
+	if est.MaxGG >= est.Max {
+		t.Errorf("expected maxGG (%v) < max (%v)", est.MaxGG, est.Max)
+	}
+	if est.SIAB != est.Max {
+		t.Errorf("expected SIAB (%v) == Max (%v) on quant-blitz since coop finishes before max habs", est.SIAB, est.Max)
+	}
+
+	// Verify exact parity with direct RunSRSandboxSimulation for Leggy TE=100 (5 tokens)
+	leggyTokens, _ := calcLeggyBoost(DefaultLeggyTE)
+	players := make([]bottools.SRSandboxPlayerInput, qb.MaxCoopSize)
+	for i := 0; i < qb.MaxCoopSize; i++ {
+		players[i] = bottools.SRSandboxPlayerInput{
+			Name:         fmt.Sprintf("Player %d", i),
+			Tokens:       int(leggyTokens),
+			TE:           int(DefaultLeggyTE),
+			Colleggtible: true,
+			Sink:         i == qb.MaxCoopSize-1,
+			Creator:      i == 0,
+		}
+	}
+	simRes := bottools.RunSRSandboxSimulation(bottools.SRSandboxConfig{
+		ContractName:      qb.Name,
+		CRTRun:            true,
+		TokenToggle:       true,
+		GG:                false,
+		CxpToggle:         true,
+		JoinDelaySeconds:  20,
+		MinPerTokenGift:   13,
+		DurationSeconds:   float64(qb.LengthInSeconds),
+		TargetEggAmount:   qb.TargetAmount[len(qb.TargetAmount)-1],
+		TokenTimerMinutes: float64(qb.MinutesPerToken),
+		ModifierType:      bottools.SRSandboxModHabSpace,
+		ModifierMult:      1.0,
+		BTVTarget:         1.875,
+		Players:           players,
+	})
+	wantMax := time.Duration(simRes.CompletionTime / 3600.0 * float64(time.Hour))
+	if math.Abs(est.Max.Seconds()-wantMax.Seconds()) > 0.01 {
+		t.Errorf("leggy Max duration = %v, want SR Sandbox %v", est.Max, wantMax)
+	}
+
+	// Verify GetContractEstimateString output for TE=100 and TE=232
+	qb.EstimatedDuration = est.Upper
+	qb.EstimatedDurationLower = est.Lower
+	qb.EstimatedDurationMax = est.Max
+	qb.EstimatedDurationSIAB = est.SIAB
+	qb.EstimatedDurationMaxGG = est.MaxGG
+	qb.EstimatedDurationSIABGG = est.SIABGG
+	ei.EggIncContractsAll["quant-blitz"] = qb
+
+	estStr := GetContractEstimateString("quant-blitz", true, true)
+	if !strings.Contains(estStr, "3.85 fair share") {
+		t.Errorf("expected 3.85 fair share in output, got:\n%s", estStr)
+	}
+	if !strings.Contains(estStr, "Leggy Set: **9m**") {
+		t.Errorf("expected Leggy Set: **9m** in output, got:\n%s", estStr)
+	}
+	if !strings.Contains(estStr, "(6") {
+		t.Errorf("expected 6-token GG label in output, got:\n%s", estStr)
+	}
+	if !strings.Contains(estStr, "5<::> boost (6<::> for GG)") && !strings.Contains(estStr, "5🪙 boost (6🪙 for GG)") {
+		t.Errorf("expected 5-token boost (6 for GG) in footer, got:\n%s", estStr)
+	}
+
+	estStr232 := GetContractEstimateString("quant-blitz", true, false, 232.0)
+	if !strings.Contains(estStr232, "3.85 fair share") {
+		t.Errorf("expected 3.85 fair share in TE=232 output, got:\n%s", estStr232)
+	}
+	if !strings.Contains(estStr232, "Leggy Set: **7m**") {
+		t.Errorf("expected Leggy Set: **7m** in TE=232 output, got:\n%s", estStr232)
+	}
+	if !strings.Contains(estStr232, "4<::> boost.") && !strings.Contains(estStr232, "4🪙 boost.") {
+		t.Errorf("expected 4-token boost in TE=232 footer, got:\n%s", estStr232)
+	}
+}
+
+func TestRegularEstimateHabPopulationScaling(t *testing.T) {
+	c := ei.EggIncContract{
+		ID:              "test-regular-hab",
+		Name:            "Regular Hab Test",
+		MaxCoopSize:     10,
+		LengthInSeconds: 7 * 86400,
+		MinutesPerToken: 60,
+		TargetAmount:    []float64{1e18},
+		ModifierSR:      1.0,
+		ModifierELR:     1.0,
+		ModifierHabCap:  1.0,
+	}
+
+	// With 10 farmers and high deflectors, shipping is capped for both gusset=1.25 and gusset=1.0
+	// if we compare same boundedELR (e.g. shipping-capped with 0.5x hab vs 1.0x hab at low ELR).
+	// Specifically, on an ELR-capped contract (low hab modifier 0.5x), fewer chickens are needed to fill habs,
+	// so boostTime should be smaller than if 14.175B were hardcoded.
+	est := estimatePlayer{
+		id:                "leggy_siab",
+		deflectorBonus:    DefaultLeggyDeflectorBonus,
+		boostTokens:       6.0,
+		boostMultiplier:   calcBoostMulti(6.0),
+		colELR:            1.0,
+		colShip:           1.0,
+		colHab:            1.0,
+		colIHR:            1.0,
+		calcMode:          modeStoneHuntMethod,
+		metronome:         DefaultLeggyMetronome,
+		compass:           DefaultLeggyCompass,
+		gusset:            1.0,
+		deliverySlots:     9.0,
+		ihr:               DefaultLeggyIHR,
+		te:                0,
+		chalice:           DefaultLeggyChalice,
+		monocle:           DefaultLeggyMonocle,
+		ihrSlots:          DefaultLeggyIHRSlots,
+		chickenRunPercent: DefaultLeggyChickenRunPercent,
+		generousGifts:     1.0,
+	}
+
+	// On a 1-player contract with small egg target where ramp-up dominates,
+	// gusset=1.0 (11.34B) should have shorter boostTime than gusset=1.25 (14.175B) when shipping-capped.
+	estWithGusset := est
+	estWithGusset.gusset = 1.25
+	durNoGusset := calculateSingleEstimate(est, c, 1e15, 10, c.LengthInSeconds, 0.5, 1.0, 1.0, 9.0, false)
+	durWithGusset := calculateSingleEstimate(estWithGusset, c, 1e15, 10, c.LengthInSeconds, 0.5, 1.0, 1.0, 9.0, false)
+	if durNoGusset > durWithGusset+1e-9 {
+		t.Errorf("shipping-capped boost duration with gusset=1.0 (%v h) should not exceed gusset=1.25 (%v h)", durNoGusset, durWithGusset)
 	}
 }
 
