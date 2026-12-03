@@ -464,11 +464,7 @@ func GetContractEstimateString(contractID string, includeLeggySet bool, showGG b
 					estStrGG = strings.TrimRight(estStrGG, "0s")
 					str += fmt.Sprintf(" / %s **%s** CS:**%d**", ei.GetBotEmojiMarkdown("SIAB_T4L"), estStrGG, int64(c.CxpMaxSiabGG))
 				}
-				if isShortContract {
-					str += fmt.Sprintf(" (8%s)\n", ei.GetBotEmojiMarkdown("token"))
-				} else {
-					str += fmt.Sprintf(" (6%s)\n", ei.GetBotEmojiMarkdown("token"))
-				}
+				str += fmt.Sprintf(" (6%s)\n", ei.GetBotEmojiMarkdown("token"))
 			}
 
 			fairShareStr := "1.0"
@@ -476,21 +472,12 @@ func GetContractEstimateString(contractID string, includeLeggySet bool, showGG b
 				fairShareStr = fmt.Sprintf("%.2f", fairShare)
 			}
 			boostTokensDisplay := leggyTokens
-			if isShortContract {
-				boostTokensDisplay = 8.0
-			}
 			if ggicon != "" && includeLeggySet {
 				ggTokens := 6.0
-				if isShortContract {
-					ggTokens = 8.0
-				}
 				str += fmt.Sprintf("-# Leggy set %.0f TE, %.0f IHR & %.0f delivery stone sets, %s fair share, %.0f%s boost (%.0f%s for GG).\n",
 					teVal, DefaultLeggyIHRSlots, DefaultLeggyDeliverySlots, fairShareStr, boostTokensDisplay, ei.GetBotEmojiMarkdown("token"), ggTokens, ei.GetBotEmojiMarkdown("token"))
 			} else if ggicon != "" {
 				ggTokens := 6.0
-				if isShortContract {
-					ggTokens = 8.0
-				}
 				str += fmt.Sprintf("-# Leggy set %.0f TE, %.0f IHR & %.0f delivery stone sets, %s fair share, %.0f%s boost.\n",
 					teVal, DefaultLeggyIHRSlots, DefaultLeggyDeliverySlots, fairShareStr, ggTokens, ei.GetBotEmojiMarkdown("token"))
 			} else {
@@ -683,11 +670,12 @@ func calculateSingleEstimate(
 	}
 	tokenRate := (6.0 * est.generousGifts) + timerTokens
 
-	// For short contracts, use a two-phase boost: 4 tokens for 2 minutes, then 8 tokens
+	// For short contracts (< 45m), run the full SR Sandbox event-driven simulation so
+	// token arrivals, staged boosts, and all-player hatching match staabmia's SR Sandbox.
 	if float64(contractLengthInSeconds) < 45*60 {
-		estimate := calculateTwoPhaseBoostedEstimate(est, c, contractEggsTotal, numFarmers, contractLengthInSeconds, deflectorsOnFarmer, debug)
+		estimate := calculateSRSandboxEstimate(est, c, contractEggsTotal, numFarmers, contractLengthInSeconds, modifierSR, modifierELR, modifierHabCap, debug)
 		if debug {
-			log.Printf("Short contract estimate: %v (hours: %f)\n", time.Duration(estimate*float64(time.Hour)), estimate)
+			log.Printf("Short contract SR Sandbox estimate (%s): %v (hours: %f)\n", est.id, time.Duration(estimate*float64(time.Hour)), estimate)
 		}
 		return estimate
 	}
@@ -697,7 +685,7 @@ func calculateSingleEstimate(
 	rampUpHours := est.boostTokens * hoursPerTokenAllPlayers
 
 	unusedRatioELR := max(1.0, est.contractELR/bestTotal)
-	population := (14_175_000_000 * est.colHab) / unusedRatioELR
+	population := (11_340_000_000 * est.gusset * modHab * est.colHab) / unusedRatioELR
 	populationForCR := population * (est.chickenRunPercent / 100.0)
 	crPopulation := populationForCR * 0.05 * max(1.0, numFarmers-1.0)
 	if numFarmers == 1 {
@@ -743,131 +731,174 @@ func calculateSingleEstimate(
 	return estimate
 }
 
-// calculateTwoPhaseBoostedEstimate computes the completion duration for a short contract
-// where a single booster starts with 4 tokens for 2 minutes, then switches to 8 tokens.
-// This is optimized for short contracts with one active booster using IHR artifacts.
+// sandboxPlayerInputFromEstimate maps an estimatePlayer preset to a bottools.SRSandboxPlayerInput.
+func sandboxPlayerInputFromEstimate(est estimatePlayer, name string, isSink, isCreator bool) bottools.SRSandboxPlayerInput {
+	deflIdx := 3 // T4C Defl (15%)
+	switch {
+	case est.deflectorBonus >= 0.20:
+		deflIdx = 0 // T4L Defl (20%)
+	case est.deflectorBonus >= 0.19:
+		deflIdx = 1 // T4E Defl (19%)
+	case est.deflectorBonus >= 0.17:
+		deflIdx = 2 // T4R Defl (17%)
+	}
+
+	metroIdx := 4 // T3E Metro
+	switch {
+	case est.metronome >= 1.35:
+		metroIdx = 0 // T4L Metro
+	case est.metronome >= 1.30:
+		metroIdx = 1 // T4E Metro
+	}
+
+	compIdx := 1 // T4E Compass
+	switch {
+	case est.compass <= 1.0:
+		compIdx = 8 // 3 Slot (no compass)
+	case est.compass >= 1.50:
+		compIdx = 0 // T4L Compass
+	}
+
+	gussetIdx := 1 // T4E Gusset
+	switch {
+	case est.gusset <= 1.0:
+		if strings.Contains(est.id, "siab") {
+			gussetIdx = 9 // T4L SIAB
+		} else {
+			gussetIdx = 3 // 3 Slot
+		}
+	case est.gusset >= 1.25:
+		gussetIdx = 0 // T4L Gusset
+	}
+
+	chaliceIdx := 2 // T4C Chalice
+	switch {
+	case est.chalice >= 1.40:
+		chaliceIdx = 0 // T4L Chalice
+	case est.chalice >= 1.35:
+		chaliceIdx = 1 // T4E Chalice
+	}
+
+	monocleIdx := 2 // T4C Monocle
+	switch {
+	case est.monocle >= 1.30:
+		monocleIdx = 0 // T4L Monocle
+	case est.monocle >= 1.25:
+		monocleIdx = 1 // T4E Monocle
+	}
+
+	ihrSIABIdx := 3 // T4C SIAB
+	if est.deflectorBonus >= 0.17 {
+		ihrSIABIdx = 0 // T4L SIAB
+	}
+
+	hasCollegg := est.id != "basic_set"
+
+	return bottools.SRSandboxPlayerInput{
+		Name:            name,
+		Tokens:          int(math.Round(est.boostTokens)),
+		TE:              int(math.Round(est.te)),
+		Mirror:          false,
+		Colleggtible:    hasCollegg,
+		Sink:            isSink,
+		Creator:         isCreator,
+		MetroIdx:        metroIdx,
+		CompassIdx:      compIdx,
+		GussetIdx:       gussetIdx,
+		DeflectorIdx:    deflIdx,
+		ChaliceIdx:      chaliceIdx,
+		MonocleIdx:      monocleIdx,
+		IHRDeflectorIdx: deflIdx,
+		IHRSIABIdx:      ihrSIABIdx,
+	}
+}
+
+// calculateSRSandboxEstimate computes the completion duration for a short contract
+// using bottools.RunSRSandboxSimulation (matching staabmia's SR Sandbox).
 // Returns the estimated duration in hours.
-func calculateTwoPhaseBoostedEstimate(
+func calculateSRSandboxEstimate(
 	est estimatePlayer,
 	c ei.EggIncContract,
 	contractEggsTotal float64,
 	numFarmers float64,
 	contractLengthInSeconds int,
-	deflectorsOnFarmer float64,
+	modifierSR float64,
+	modifierELR float64,
+	modifierHabCap float64,
 	debug bool,
 ) float64 {
-	maxContractSec := float64(contractLengthInSeconds)
-
-	unusedRatioELR := max(1.0, est.contractELR/est.boundedELR)
-	habCapacity := (14_175_000_000 * est.colHab) / unusedRatioELR
-	if est.boundedELR <= 0 || habCapacity <= 0 {
-		return maxContractSec / 3600.0
-	}
-	maxPop := habCapacity
-
-	// In short blitz contracts, the primary booster equips IHR / life stone gear
-	// (Chalice + Monocle + Deflector + SIAB) rather than full delivery gear
-	// (Metronome + Compass + delivery stones), yielding ~5.1 q/hr max ELR.
-	blitzELR := est.boundedELR
-	maxBlitzRate := 5.10 * est.colELR * (1.0 + est.deflectorBonus*deflectorsOnFarmer) / 1.3
-	if blitzELR > maxBlitzRate {
-		blitzELR = maxBlitzRate
-	}
-	ratePerChickenPerSec := ((blitzELR * 1e15) / habCapacity) / 3600.0
-
-	// Common research ramps up gradually as farm value increases on fresh blitz farms.
-	// Accounting for this research ramp-up matches real measured blitz IHR growth (~40M/sec).
-	blitzResearchFactor := 0.45
-
-	// Phase 1 (4 tokens) & Phase 2 (8 tokens) hatchery rates
-	phase1Mult := calcBoostMulti(4.0) * est.monocle
-	ihrPhase1 := est.ihr * est.chalice * math.Pow(1.04, est.ihrSlots) * est.colIHR * math.Pow(1.01, est.te) * 12 * phase1Mult
-	ihrPhase1PerSec := (ihrPhase1 * blitzResearchFactor) / 60.0
-
-	phase2Mult := calcBoostMulti(8.0) * est.monocle
-	ihrPhase2 := est.ihr * est.chalice * math.Pow(1.04, est.ihrSlots) * est.colIHR * math.Pow(1.01, est.te) * 12 * phase2Mult
-	ihrPhase2PerSec := (ihrPhase2 * blitzResearchFactor) / 60.0
-	ihrPhase2OnlinePerSec := (ihrPhase2PerSec / 3.0) // 1x IHC while online buying research
-
-	intervalSec := float64(c.MinutesPerToken) * 60.0
-	giftTokensPerSec := (6.0 * est.generousGifts * numFarmers) / 3600.0
-
-	// Phase 1 (4 tokens): Available after the first token interval when the coop
-	// gathers at least 4 tokens, plus a short buffer for token transfer and setup.
-	timeTo4TokensSec := intervalSec
-	if numFarmers >= 4.0 {
-		timeTo4TokensSec = 0.0
-	} else if giftTokensPerSec > 0 {
-		earlyTime := (4.0 - numFarmers) / giftTokensPerSec
-		if earlyTime < timeTo4TokensSec {
-			timeTo4TokensSec = earlyTime
-		}
-	}
-	timeTo4TokensSec += 10.0 // buffer for token transfer and boost activation
-
-	// Phase 2 (8 tokens): Player spends 4 tokens initially, needs 8 tokens total.
-	// Requires at least 1 minute (60s) away time to realize offline IHR bonus,
-	// and waiting until the coop gathers 8 tokens (e.g. at the second token interval).
-	timeTo8TokensSec := timeTo4TokensSec + 60.0
-	for t := timeTo4TokensSec; t < maxContractSec; t += 1.0 {
-		intervals := math.Floor(t / intervalSec)
-		totalTokens := numFarmers*(1.0+intervals) + giftTokensPerSec*t
-		if totalTokens >= 8.0 && (t-timeTo4TokensSec) >= 60.0 {
-			timeTo8TokensSec = t
-			break
-		}
+	maxContractHours := float64(contractLengthInSeconds) / 3600.0
+	if contractLengthInSeconds <= 0 || contractEggsTotal <= 0 {
+		return maxContractHours
 	}
 
-	phase2OnlineSec := 45.0 // buying remaining common research and activating Phase 2
-
-	pop := 10_000_000.0
-	eggsDelivered := 0.0
-	currentSec := 0.0
-
-	for currentSec < maxContractSec && eggsDelivered < contractEggsTotal {
-		currentSec++
-		// Before 4 tokens: farm is unboosted
-		if currentSec < timeTo4TokensSec {
-			eggsDelivered += pop * ratePerChickenPerSec
-			continue
-		}
-
-		// Phase 1 (between 4 tokens and 8 tokens): 4-token boost with away IHR bonus
-		if currentSec < timeTo8TokensSec {
-			eggsDelivered += pop * ratePerChickenPerSec
-			pop += ihrPhase1PerSec
-			if pop > maxPop {
-				pop = maxPop
-			}
-			continue
-		}
-
-		// Phase 2 transition: online buying remaining common research
-		if currentSec < timeTo8TokensSec+phase2OnlineSec {
-			eggsDelivered += pop * ratePerChickenPerSec
-			pop += ihrPhase2OnlinePerSec
-			if pop > maxPop {
-				pop = maxPop
-			}
-			continue
-		}
-
-		// Phase 2 away: 8-token boost with full offline IHR bonus
-		eggsDelivered += pop * ratePerChickenPerSec
-		pop += ihrPhase2PerSec
-		if pop > maxPop {
-			pop = maxPop
-		}
+	playerCount := max(1, int(math.Round(numFarmers)))
+	players := make([]bottools.SRSandboxPlayerInput, 0, playerCount)
+	for i := 0; i < playerCount; i++ {
+		players = append(players, sandboxPlayerInputFromEstimate(
+			est,
+			fmt.Sprintf("Player %d", i),
+			i == playerCount-1,
+			i == 0,
+		))
 	}
 
-	totalDurationHours := currentSec / 3600.0
-	estimate := min(maxContractSec/3600.0, totalDurationHours)
+	modType := bottools.SRSandboxModHabSpace
+	modMult := 1.0
+	switch {
+	case modifierHabCap > 0 && modifierHabCap != 1.0:
+		modType = bottools.SRSandboxModHabSpace
+		modMult = modifierHabCap
+	case c.ModifierIHR > 0 && c.ModifierIHR != 1.0:
+		modType = bottools.SRSandboxModIHR
+		modMult = c.ModifierIHR
+	case modifierSR > 0 && modifierSR != 1.0:
+		modType = bottools.SRSandboxModShipRate
+		modMult = modifierSR
+	case modifierELR > 0 && modifierELR != 1.0:
+		modType = bottools.SRSandboxModLayRate
+		modMult = modifierELR
+	}
 
+	tokenTimer := float64(c.MinutesPerToken)
+	if tokenTimer <= 0 {
+		tokenTimer = 60.0
+	}
+
+	cxpToggle := c.SeasonalScoring == ei.SeasonalScoringNerfed
+	btvTarget := 2.0
+	if cxpToggle {
+		btvTarget = 1.875
+	}
+
+	cfg := bottools.SRSandboxConfig{
+		ContractName:      c.Name,
+		CRTRun:            true,
+		TokenToggle:       true,
+		GG:                est.generousGifts > 1.0,
+		EarlySwap:         false,
+		CxpToggle:         cxpToggle,
+		JoinDelaySeconds:  20,
+		MinPerTokenGift:   13,
+		DurationSeconds:   float64(contractLengthInSeconds),
+		TargetEggAmount:   contractEggsTotal,
+		TokenTimerMinutes: tokenTimer,
+		ModifierType:      modType,
+		ModifierMult:      modMult,
+		BTVTarget:         btvTarget,
+		Players:           players,
+	}
+
+	res := bottools.RunSRSandboxSimulation(cfg)
+	if !res.Success || res.CompletionTime <= 0 || math.IsNaN(res.CompletionTime) || math.IsInf(res.CompletionTime, 0) {
+		return maxContractHours
+	}
+
+	estimate := min(maxContractHours, res.CompletionTime/3600.0)
 	if debug {
-		log.Printf("Short contract two-phase: tokenWait=%.1fs, phase2Start=%.1fs, totalSec=%.1f (%.2fm), eggs=%.3e\n",
-			timeTo4TokensSec, timeTo8TokensSec, currentSec, currentSec/60.0, eggsDelivered)
+		log.Printf("SR Sandbox short contract (%s): completion=%.1fs (%.2fm), maxCS=%.0f\n",
+			est.id, res.CompletionTime, res.CompletionTime/60.0, res.MaxCS)
 	}
-
 	return estimate
 }
 

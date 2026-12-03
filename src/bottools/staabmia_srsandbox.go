@@ -627,6 +627,7 @@ type srSIABStatus struct {
 func srBuildSimPlayers(cfg SRSandboxConfig) []*srSimPlayer {
 	players := make([]*srSimPlayer, 0, len(cfg.Players))
 	totDeflector := 0.0
+	colELRVal, colShipVal, colHabVal, colIHRVal := ei.GetColleggtibleValues()
 
 	srMod := 1.0
 	if cfg.ModifierType == SRSandboxModShipRate && cfg.ModifierMult > 0 {
@@ -698,7 +699,7 @@ func srBuildSimPlayers(cfg SRSandboxConfig) []*srSimPlayer {
 		}
 		chick *= habMod
 		if in.Colleggtible {
-			chick *= 1.05
+			chick *= colHabVal
 		}
 		maxChickens := math.Floor(chick)
 
@@ -709,7 +710,7 @@ func srBuildSimPlayers(cfg SRSandboxConfig) []*srSimPlayer {
 		}
 		ihr *= ihrMod
 		if in.Colleggtible {
-			ihr *= 1.05
+			ihr *= colIHRVal
 		}
 		teMult := math.Pow(1.01, float64(in.TE))
 		ihr = math.Floor(ihr * teMult)
@@ -717,15 +718,15 @@ func srBuildSimPlayers(cfg SRSandboxConfig) []*srSimPlayer {
 		// Bare lay-set IHR (calcIHRLaySet)
 		ihrLay := srBaseIHR * ihrMod
 		if in.Colleggtible {
-			ihrLay *= 1.05
+			ihrLay *= colIHRVal
 		}
 		ihrLay = math.Floor(ihrLay * teMult)
 
 		colleggShip := 1.0
 		colleggELR := 1.0
 		if in.Colleggtible {
-			colleggShip = 1.1025
-			colleggELR = 1.1025
+			colleggShip = colShipVal
+			colleggELR = colELRVal
 		}
 
 		name := in.Name
