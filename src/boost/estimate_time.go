@@ -134,6 +134,246 @@ func HandleEstimateTimeCommand(e *dc.CommandEvent) {
 	})
 }
 
+// GetSlashTestContractTime defines the home-server-only test-contract-time slash command.
+func GetSlashTestContractTime(cmd string) *dc.Command {
+	guildID := guildstate.GetGuildSettingString("DEFAULT", "home_guild")
+	if guildID == "" {
+		guildID = "DISABLED"
+	}
+
+	teMin, teMax := 0, ei.MaxTE
+	command := guildOnlyCommand(cmd, "Compare BoostBot duration estimate with on-demand SR Sandbox simulation.")
+	command.GuildID = guildID
+	command.Options = []dc.Option{
+		dc.StringOption{
+			Name:         "contract-id",
+			Description:  "Contract ID",
+			Autocomplete: true,
+		},
+		dc.BoolOption{
+			Name:        "include-leggy",
+			Description: "Include estimate for full leggy set (default: true).",
+		},
+		dc.BoolOption{
+			Name:        "show-gg",
+			Description: "Show Generous Gift (GG) scoring (default: true).",
+		},
+		dc.IntOption{
+			Name:        "te-override",
+			Description: "Override default TE (0-490) for this run.",
+			MinValue:    &teMin,
+			MaxValue:    &teMax,
+		},
+	}
+	return &command
+}
+
+// HandleTestContractTimeCommand handles the /test-contract-time command.
+func HandleTestContractTimeCommand(e *dc.CommandEvent) {
+	var contractID = ""
+	var str = ""
+	includeLeggySet := true
+	showGG := true
+
+	_ = e.Defer(false)
+
+	if opt, ok := e.OptString("contract-id"); ok {
+		contractID = opt
+	} else {
+		runningContract := FindContract(e.ChannelID())
+		if runningContract != nil {
+			contractID = runningContract.ContractID
+		}
+	}
+	if opt, ok := e.OptBool("include-leggy"); ok {
+		includeLeggySet = opt
+	}
+	if opt, ok := e.OptBool("show-gg"); ok {
+		showGG = opt
+	}
+
+	var teOverride []float64
+	if opt, ok := e.OptInt("te-override"); ok {
+		teOverride = append(teOverride, float64(opt))
+	}
+
+	c := ei.EggIncContractsAll[contractID]
+	if c.ID == "" {
+		str = "No contract found in this channel, use the command parameters to pick one."
+	} else if len(c.TargetAmount) == 0 {
+		str = "Contract estimates are not available for predicted or incomplete contracts."
+	}
+
+	if str == "" {
+		comparisonText := GetTestContractEstimateComparison(contractID, includeLeggySet, showGG, teOverride...)
+
+		_ = e.Followup(dc.Message{
+			SuppressEmbeds: true,
+			Components: []dc.LayoutComponent{
+				dc.TextDisplay{Content: comparisonText},
+			},
+		})
+		return
+	}
+
+	_ = e.Followup(dc.Message{
+		Content:        str,
+		Ephemeral:      true,
+		SuppressEmbeds: true,
+	})
+}
+
+// fmtEstimateDur formats a duration rounded to the nearest minute, matching GetContractEstimateString.
+func fmtEstimateDur(d time.Duration) string {
+	s := d.Round(time.Minute).String()
+	s = strings.TrimRight(s, "0s")
+	if s == "" {
+		return "0m"
+	}
+	return s
+}
+
+// fmtEstimateDelta formats the signed delta (sb - bb) in minutes/hours and percentage.
+func fmtEstimateDelta(bb, sb time.Duration) string {
+	diff := sb - bb
+	sign := "+"
+	absDiff := diff
+	if diff < 0 {
+		sign = "-"
+		absDiff = -diff
+	}
+	rounded := absDiff.Round(time.Minute)
+	diffStr := "0m"
+	if rounded > 0 {
+		diffStr = sign + fmtEstimateDur(rounded)
+	}
+	if bb <= 0 {
+		return diffStr
+	}
+	pct := (sb.Seconds() - bb.Seconds()) / bb.Seconds() * 100.0
+	return fmt.Sprintf("%s (%+.1f%%)", diffStr, pct)
+}
+
+// GetTestContractEstimateComparison returns the original BoostBot estimate-contract-time output
+// followed by an on-demand comparison calculated via bottools.RunSRSandboxSimulation.
+func GetTestContractEstimateComparison(contractID string, includeLeggySet bool, showGG bool, teOverride ...float64) string {
+	c := ei.EggIncContractsAll[contractID]
+	if c.ID == "" {
+		return "No contract found in this channel, use the command parameters to pick one."
+	}
+	if len(c.TargetAmount) == 0 {
+		return "Contract estimates are not available for predicted or incomplete contracts."
+	}
+
+	teVal := DefaultLeggyTE
+	if len(teOverride) > 0 {
+		teVal = teOverride[0]
+	}
+
+	origOutput := GetContractEstimateString(contractID, includeLeggySet, showGG, teOverride...)
+
+	// Compute fresh BoostBot durations for the active TE so both sides use the same inputs.
+	bbEst := getContractDurationEstimate(
+		c,
+		c.TargetAmount[len(c.TargetAmount)-1],
+		float64(c.MaxCoopSize),
+		c.LengthInSeconds,
+		c.ModifierSR,
+		c.ModifierELR,
+		c.ModifierHabCap,
+		false,
+		teVal,
+	)
+
+	// Run on-demand SR Sandbox simulation across all presets.
+	sbStart := time.Now()
+	sbCmp := getContractDurationEstimateSRSandbox(
+		c,
+		c.TargetAmount[len(c.TargetAmount)-1],
+		float64(c.MaxCoopSize),
+		c.LengthInSeconds,
+		c.ModifierSR,
+		c.ModifierELR,
+		c.ModifierHabCap,
+		teVal,
+	)
+	sbElapsed := time.Since(sbStart)
+
+	var b strings.Builder
+	b.WriteString(origOutput)
+	b.WriteString("\n**SR Sandbox On-Demand Comparison**")
+	fmt.Fprintf(&b, " *(TE=%.0f, sim=%v)*\n", teVal, sbElapsed.Round(time.Microsecond))
+
+	type cmpRow struct {
+		label     string
+		bb        time.Duration
+		sb        time.Duration
+		sbCS      float64
+		sbCompass bool
+	}
+	rows := []cmpRow{
+		{"Upper (basic)", bbEst.Upper, sbCmp.est.Upper, sbCmp.results["basic_set"].MaxCS, sbCmp.est.UpperCompass},
+		{"Lower (solid)", bbEst.Lower, sbCmp.est.Lower, sbCmp.results["solid_set"].MaxCS, sbCmp.est.LowerCompass},
+		{"Leggy", bbEst.Max, sbCmp.est.Max, sbCmp.results["leggy_set"].MaxCS, sbCmp.est.MaxCompass},
+		{"Leggy SIAB", bbEst.SIAB, sbCmp.est.SIAB, sbCmp.results["leggy_siab"].MaxCS, sbCmp.est.SIABCompass},
+		{"Leggy GG", bbEst.MaxGG, sbCmp.est.MaxGG, sbCmp.results["leggy_set_gg"].MaxCS, sbCmp.est.MaxGGCompass},
+		{"Leggy SIAB GG", bbEst.SIABGG, sbCmp.est.SIABGG, sbCmp.results["leggy_siab_gg"].MaxCS, sbCmp.est.SIABGGCompass},
+	}
+
+	b.WriteString("```\n")
+	fmt.Fprintf(&b, "%-14s %9s %9s %16s %8s\n", "Preset", "BoostBot", "SR Sandbx", "Delta (SB-BB)", "SB MaxCS")
+	for _, r := range rows {
+		label := r.label
+		if r.sbCompass {
+			label += "*"
+		}
+		fmt.Fprintf(&b, "%-14s %9s %9s %16s %8.0f\n",
+			label,
+			fmtEstimateDur(r.bb),
+			fmtEstimateDur(r.sb),
+			fmtEstimateDelta(r.bb, r.sb),
+			r.sbCS,
+		)
+	}
+	b.WriteString("```\n")
+
+	leggyRes := sbCmp.results["leggy_set"]
+	siabRes := sbCmp.results["leggy_siab"]
+	fmt.Fprintf(&b, "-# Leggy SR Sandbox: **%s** | Rate: **%.2f q/hr** | Defl: **%.0f%%** (unused %.0f%%) | CS: Max **%.0f** / Mean **%.0f** / Min **%.0f**\n",
+		bottools.FormatSRSandboxDuration(leggyRes.CompletionTime),
+		leggyRes.CoopRate/1e15,
+		leggyRes.TotalDeflector,
+		leggyRes.UnusedDeflector,
+		leggyRes.MaxCS,
+		leggyRes.MeanCS,
+		leggyRes.MinCS,
+	)
+	if len(leggyRes.Players) > 0 {
+		p0 := leggyRes.Players[0]
+		fmt.Fprintf(&b, "-# P0 (Creator): boost @ **%s** (dur **%s**), contrib **%.2fx**",
+			bottools.FormatSRSandboxDuration(p0.TimeToBoost),
+			bottools.FormatSRSandboxDuration(p0.BoostingTime),
+			p0.ContributionRatio,
+		)
+		if len(leggyRes.Players) > 1 {
+			sink := leggyRes.Players[len(leggyRes.Players)-1]
+			fmt.Fprintf(&b, " | Sink: boost @ **%s**, contrib **%.2fx**",
+				bottools.FormatSRSandboxDuration(sink.TimeToBoost),
+				sink.ContributionRatio,
+			)
+		}
+		if siabRes.SIABActive && siabRes.SIABSwapTime > 0 {
+			fmt.Fprintf(&b, " | SIAB swap @ **%s**", bottools.FormatSRSandboxDuration(siabRes.SIABSwapTime))
+		}
+		b.WriteString("\n")
+	}
+	if sbCmp.est.UpperCompass || sbCmp.est.LowerCompass || sbCmp.est.MaxCompass || sbCmp.est.SIABCompass || sbCmp.est.MaxGGCompass || sbCmp.est.SIABGGCompass {
+		b.WriteString("-# `*` indicates no-compass swap was faster in SR Sandbox.\n")
+	}
+
+	return b.String()
+}
+
 // GetContractEstimateString returns a string with the estimated completion time of a contract
 func GetContractEstimateString(contractID string, includeLeggySet bool, showGG bool, teOverride ...float64) string {
 
@@ -754,7 +994,11 @@ func sandboxPlayerInputFromEstimate(est estimatePlayer, name string, isSink, isC
 	compIdx := 1 // T4E Compass
 	switch {
 	case est.compass <= 1.0:
-		compIdx = 8 // 3 Slot (no compass)
+		if strings.Contains(est.id, "siab") && est.gusset > 1.0 {
+			compIdx = 9 // T4L SIAB (swapping compass for SIAB)
+		} else {
+			compIdx = 8 // 3 Slot (no compass)
+		}
 	case est.compass >= 1.50:
 		compIdx = 0 // T4L Compass
 	}
@@ -813,10 +1057,9 @@ func sandboxPlayerInputFromEstimate(est estimatePlayer, name string, isSink, isC
 	}
 }
 
-// calculateSRSandboxEstimate computes the completion duration for a short contract
-// using bottools.RunSRSandboxSimulation (matching staabmia's SR Sandbox).
-// Returns the estimated duration in hours.
-func calculateSRSandboxEstimate(
+// runSRSandboxForEstimate runs bottools.RunSRSandboxSimulation for a single estimatePlayer preset
+// and returns the full simulation result alongside the clamped duration in hours.
+func runSRSandboxForEstimate(
 	est estimatePlayer,
 	c ei.EggIncContract,
 	contractEggsTotal float64,
@@ -825,11 +1068,10 @@ func calculateSRSandboxEstimate(
 	modifierSR float64,
 	modifierELR float64,
 	modifierHabCap float64,
-	debug bool,
-) float64 {
+) (bottools.SRSandboxResults, float64) {
 	maxContractHours := float64(contractLengthInSeconds) / 3600.0
 	if contractLengthInSeconds <= 0 || contractEggsTotal <= 0 {
-		return maxContractHours
+		return bottools.SRSandboxResults{}, maxContractHours
 	}
 
 	playerCount := max(1, int(math.Round(numFarmers)))
@@ -891,10 +1133,27 @@ func calculateSRSandboxEstimate(
 
 	res := bottools.RunSRSandboxSimulation(cfg)
 	if !res.Success || res.CompletionTime <= 0 || math.IsNaN(res.CompletionTime) || math.IsInf(res.CompletionTime, 0) {
-		return maxContractHours
+		return res, maxContractHours
 	}
 
-	estimate := min(maxContractHours, res.CompletionTime/3600.0)
+	return res, min(maxContractHours, res.CompletionTime/3600.0)
+}
+
+// calculateSRSandboxEstimate computes the completion duration for a short contract
+// using bottools.RunSRSandboxSimulation (matching staabmia's SR Sandbox).
+// Returns the estimated duration in hours.
+func calculateSRSandboxEstimate(
+	est estimatePlayer,
+	c ei.EggIncContract,
+	contractEggsTotal float64,
+	numFarmers float64,
+	contractLengthInSeconds int,
+	modifierSR float64,
+	modifierELR float64,
+	modifierHabCap float64,
+	debug bool,
+) float64 {
+	res, estimate := runSRSandboxForEstimate(est, c, contractEggsTotal, numFarmers, contractLengthInSeconds, modifierSR, modifierELR, modifierHabCap)
 	if debug {
 		log.Printf("SR Sandbox short contract (%s): completion=%.1fs (%.2fm), maxCS=%.0f\n",
 			est.id, res.CompletionTime, res.CompletionTime/60.0, res.MaxCS)
@@ -902,66 +1161,17 @@ func calculateSRSandboxEstimate(
 	return estimate
 }
 
-type estimatePlayer struct {
-	id                string
-	deflectorBonus    float64
-	boostTokens       float64
-	boostMultiplier   float64
-	colELR            float64
-	colShip           float64
-	colHab            float64
-	colIHR            float64
-	calcMode          int
-	boundedELR        float64
-	contractELR       float64
-	metronome         float64 // Delivery artifacts
-	gusset            float64
-	compass           float64
-	deliverySlots     float64
-	ihr               float64 // IHR artifacts
-	te                float64
-	chalice           float64
-	monocle           float64
-	ihrSlots          float64
-	chickenRunPercent float64
-	generousGifts     float64
+type srSandboxContractComparison struct {
+	est     ContractDurationEstimate
+	results map[string]bottools.SRSandboxResults
 }
 
-// ContractDurationEstimate groups the various duration estimates
-// produced by getContractDurationEstimate.
-type ContractDurationEstimate struct {
-	Upper         time.Duration
-	Lower         time.Duration
-	Max           time.Duration
-	SIAB          time.Duration
-	MaxGG         time.Duration
-	SIABGG        time.Duration
-	SIABCompass   bool
-	SIABGGCompass bool
-	MaxCompass    bool
-	MaxGGCompass  bool
-	UpperCompass  bool
-	LowerCompass  bool
-}
-
-// getContractDurationEstimate returns three estimated durations (upper, lower, and max) of a contract based on great and well equipped artifact sets
-func getContractDurationEstimate(c ei.EggIncContract, contractEggsTotal float64, numFarmers float64, contractLengthInSeconds int, modifierSR float64, modifierELR float64, modifierHabCap float64, debug bool, teOverride ...float64) ContractDurationEstimate {
-
-	contractDuration := time.Duration(contractLengthInSeconds) * time.Second
-	modHab := modifierHabCap
-	modELR := modifierELR
-	modShip := modifierSR
-
+// buildEstimatePlayers constructs the standard 6 artifact/boost presets for duration estimation.
+func buildEstimatePlayers(teVal float64) []estimatePlayer {
 	collectibleELR, colllectibleShip, colleggtibleHab, colleggtiblesIHR := ei.GetColleggtibleValues()
-	teVal := DefaultLeggyTE
-	if len(teOverride) > 0 {
-		teVal = teOverride[0]
-	}
 	leggyTokens, leggyMult := calcLeggyBoost(teVal)
 
-	deflectorsOnFarmer := numFarmers - 1.0
-
-	estimates := []estimatePlayer{
+	return []estimatePlayer{
 		{
 			id:                "basic_set",
 			deflectorBonus:    0.15,
@@ -1096,6 +1306,159 @@ func getContractDurationEstimate(c ei.EggIncContract, contractEggsTotal float64,
 			generousGifts:     2.0,
 		},
 	}
+}
+
+// getContractDurationEstimateSRSandbox computes all 6 preset duration estimates on demand
+// using bottools.RunSRSandboxSimulation (including modELR < 1.0 compass-swap checks).
+func getContractDurationEstimateSRSandbox(
+	c ei.EggIncContract,
+	contractEggsTotal float64,
+	numFarmers float64,
+	contractLengthInSeconds int,
+	modifierSR float64,
+	modifierELR float64,
+	modifierHabCap float64,
+	teVal float64,
+) srSandboxContractComparison {
+	estimates := buildEstimatePlayers(teVal)
+	results := make(map[string]bottools.SRSandboxResults, len(estimates))
+	var out ContractDurationEstimate
+
+	for _, est := range estimates {
+		bestRes, bestHours := runSRSandboxForEstimate(est, c, contractEggsTotal, numFarmers, contractLengthInSeconds, modifierSR, modifierELR, modifierHabCap)
+		bestDur := time.Duration(bestHours * float64(time.Hour))
+		swapped := false
+
+		if modifierELR < 1.0 {
+			switch est.id {
+			case "basic_set", "solid_set", "leggy_set", "leggy_set_gg":
+				estAlt := est
+				estAlt.compass = 1.0
+				estAlt.deliverySlots++
+				altRes, altHours := runSRSandboxForEstimate(estAlt, c, contractEggsTotal, numFarmers, contractLengthInSeconds, modifierSR, modifierELR, modifierHabCap)
+				altDur := time.Duration(altHours * float64(time.Hour))
+				if altDur < bestDur {
+					bestDur = altDur
+					bestRes = altRes
+					swapped = true
+				}
+			case "leggy_siab", "leggy_siab_gg":
+				// Config B: Swap Compass for SIAB (keep Gusset)
+				estB := est
+				estB.compass = 1.0
+				estB.gusset = 1.25
+				estB.deliverySlots = 10.0
+				resB, hoursB := runSRSandboxForEstimate(estB, c, contractEggsTotal, numFarmers, contractLengthInSeconds, modifierSR, modifierELR, modifierHabCap)
+				durB := time.Duration(hoursB * float64(time.Hour))
+
+				// Config C: Swap Compass for 3-slot any (keep SIAB in gusset slot)
+				estC := est
+				estC.compass = 1.0
+				estC.gusset = 1.0
+				estC.deliverySlots = 10.0
+				resC, hoursC := runSRSandboxForEstimate(estC, c, contractEggsTotal, numFarmers, contractLengthInSeconds, modifierSR, modifierELR, modifierHabCap)
+				durC := time.Duration(hoursC * float64(time.Hour))
+
+				if durB < bestDur || durC < bestDur {
+					swapped = true
+					if durB < durC {
+						bestDur = durB
+						bestRes = resB
+					} else {
+						bestDur = durC
+						bestRes = resC
+					}
+				}
+			}
+		}
+
+		results[est.id] = bestRes
+		switch est.id {
+		case "basic_set":
+			out.Upper = bestDur
+			out.UpperCompass = swapped
+		case "solid_set":
+			out.Lower = bestDur
+			out.LowerCompass = swapped
+		case "leggy_set":
+			out.Max = bestDur
+			out.MaxCompass = swapped
+		case "leggy_siab":
+			out.SIAB = bestDur
+			out.SIABCompass = swapped
+		case "leggy_set_gg":
+			out.MaxGG = bestDur
+			out.MaxGGCompass = swapped
+		case "leggy_siab_gg":
+			out.SIABGG = bestDur
+			out.SIABGGCompass = swapped
+		}
+	}
+
+	return srSandboxContractComparison{
+		est:     out,
+		results: results,
+	}
+}
+
+type estimatePlayer struct {
+	id                string
+	deflectorBonus    float64
+	boostTokens       float64
+	boostMultiplier   float64
+	colELR            float64
+	colShip           float64
+	colHab            float64
+	colIHR            float64
+	calcMode          int
+	boundedELR        float64
+	contractELR       float64
+	metronome         float64 // Delivery artifacts
+	gusset            float64
+	compass           float64
+	deliverySlots     float64
+	ihr               float64 // IHR artifacts
+	te                float64
+	chalice           float64
+	monocle           float64
+	ihrSlots          float64
+	chickenRunPercent float64
+	generousGifts     float64
+}
+
+// ContractDurationEstimate groups the various duration estimates
+// produced by getContractDurationEstimate.
+type ContractDurationEstimate struct {
+	Upper         time.Duration
+	Lower         time.Duration
+	Max           time.Duration
+	SIAB          time.Duration
+	MaxGG         time.Duration
+	SIABGG        time.Duration
+	SIABCompass   bool
+	SIABGGCompass bool
+	MaxCompass    bool
+	MaxGGCompass  bool
+	UpperCompass  bool
+	LowerCompass  bool
+}
+
+// getContractDurationEstimate returns three estimated durations (upper, lower, and max) of a contract based on great and well equipped artifact sets
+func getContractDurationEstimate(c ei.EggIncContract, contractEggsTotal float64, numFarmers float64, contractLengthInSeconds int, modifierSR float64, modifierELR float64, modifierHabCap float64, debug bool, teOverride ...float64) ContractDurationEstimate {
+
+	contractDuration := time.Duration(contractLengthInSeconds) * time.Second
+	modHab := modifierHabCap
+	modELR := modifierELR
+	modShip := modifierSR
+
+	teVal := DefaultLeggyTE
+	if len(teOverride) > 0 {
+		teVal = teOverride[0]
+	}
+
+	deflectorsOnFarmer := numFarmers - 1.0
+
+	estimates := buildEstimatePlayers(teVal)
 
 	var estimateDurationUpper time.Duration
 	var estimateDurationLower time.Duration

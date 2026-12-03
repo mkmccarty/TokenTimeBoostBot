@@ -110,6 +110,7 @@ const slashBoostOrderHelpers string = "boost-order-helpers"
 const slashCustomBoostOrder string = "custom-boost-order"
 const slashTeamworkEval string = "teamwork"
 const slashEstimateTime string = "estimate-contract-time"
+const slashTestContractTime string = "test-contract-time"
 const slashCsEstimate string = "cs-estimate"
 const slashLobby string = "lobby"
 const slashRenameThread string = "rename-thread"
@@ -763,6 +764,12 @@ func setupCommands() {
 			AppCmd:       boost.GetSlashEstimateTime(slashEstimateTime),
 			Category:     CmdCategoryStandard,
 			Handler:      boost.HandleEstimateTimeCommand,
+			Autocomplete: boost.HandleAllContractsAutoComplete,
+		},
+		{
+			AppCmd:       boost.GetSlashTestContractTime(slashTestContractTime),
+			Category:     CmdCategoryStandard,
+			Handler:      boost.HandleTestContractTimeCommand,
 			Autocomplete: boost.HandleAllContractsAutoComplete,
 		},
 		{

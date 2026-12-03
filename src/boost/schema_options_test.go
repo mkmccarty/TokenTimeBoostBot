@@ -19,6 +19,7 @@ var optionsHandlersRead = map[string][]string{
 	"GetSlashRegisterCommand":       {"reset"},
 	"GetSlashRerunEvalCommand":      {"reset", "refresh", "mobile-friendly", "season", "model"},
 	"GetSlashEstimateTime":          {"contract-id", "include-leggy", "show-gg", "te-override"},
+	"GetSlashTestContractTime":      {"contract-id", "include-leggy", "show-gg", "te-override"},
 	"GetSlashHelpCommand":           {"attributions"},
 	"GetSlashCsEstimates":           {"contract-id", "coop-id", "sr-mode", "as-image", "private-reply"},
 }
