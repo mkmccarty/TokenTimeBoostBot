@@ -293,6 +293,16 @@ func TestGetContractEstimateString(t *testing.T) {
 	if !strings.Contains(resBoth, "CS:**130000**") {
 		t.Errorf("expected GG scoring CS:130000 when both are true, got: %s", resBoth)
 	}
+
+	// Contract modifier separator check
+	modContract := ei.EggIncContractsAll["test-contract"]
+	modContract.ModifierSR = 1.25
+	modContract.ModifierELR = 0.8
+	ei.EggIncContractsAll["test-contract-mod"] = modContract
+	resMod := GetContractEstimateString("test-contract-mod", false, false)
+	if !strings.Contains(resMod, " - 🛻 1.25x - 🥚 0.8x") {
+		t.Errorf("expected '-' separator before contract modifiers, got: %s", resMod)
+	}
 }
 
 func TestShortContractSRSandboxParity(t *testing.T) {
