@@ -536,31 +536,31 @@ func GetContractEstimateString(contractID string, includeLeggySet bool, showGG b
 		runStr, c.ChickenRuns, c.ChickenRunCooldownMinutes,
 		bottools.FmtDuration(time.Duration(c.LengthInSeconds)*time.Second))
 	if c.ModifierSR != 1.0 && c.ModifierSR > 0.0 {
-		str += fmt.Sprintf(" / 🛻 %1.3gx", c.ModifierSR)
+		str += fmt.Sprintf(" - 🛻 %1.3gx", c.ModifierSR)
 	}
 	if c.ModifierELR != 1.0 && c.ModifierELR > 0.0 {
-		str += fmt.Sprintf(" / 🥚 %1.3gx", c.ModifierELR)
+		str += fmt.Sprintf(" - 🥚 %1.3gx", c.ModifierELR)
 	}
 	if c.ModifierHabCap != 1.0 && c.ModifierHabCap > 0.0 {
-		str += fmt.Sprintf(" / 🏠 %1.3gx", c.ModifierHabCap)
+		str += fmt.Sprintf(" - 🏠 %1.3gx", c.ModifierHabCap)
 	}
 	if c.ModifierEarnings != 1.0 && c.ModifierEarnings > 0.0 {
-		str += fmt.Sprintf(" / 💰 %1.3gx", c.ModifierEarnings)
+		str += fmt.Sprintf(" - 💰 %1.3gx", c.ModifierEarnings)
 	}
 	if c.ModifierIHR != 1.0 && c.ModifierIHR > 0.0 {
-		str += fmt.Sprintf(" / 🐣 %1.3gx", c.ModifierIHR)
+		str += fmt.Sprintf(" - 🐣 %1.3gx", c.ModifierIHR)
 	}
 	if c.ModifierAwayEarnings != 1.0 && c.ModifierAwayEarnings > 0.0 {
-		str += fmt.Sprintf(" / 🏝️💰 %1.3gx", c.ModifierAwayEarnings)
+		str += fmt.Sprintf(" - 🏝️💰 %1.3gx", c.ModifierAwayEarnings)
 	}
 	if c.ModifierVehicleCost != 1.0 && c.ModifierVehicleCost > 0.0 {
-		str += fmt.Sprintf(" / 🚗💲 %1.3gx", c.ModifierVehicleCost)
+		str += fmt.Sprintf(" - 🚗💲 %1.3gx", c.ModifierVehicleCost)
 	}
 	if c.ModifierResearchCost != 1.0 && c.ModifierResearchCost > 0.0 {
-		str += fmt.Sprintf(" / 📚💲 %1.3gx", c.ModifierResearchCost)
+		str += fmt.Sprintf(" - 📚💲 %1.3gx", c.ModifierResearchCost)
 	}
 	if c.ModifierHabCost != 1.0 && c.ModifierHabCost > 0.0 {
-		str += fmt.Sprintf(" / 🏠💲 %1.3gx", c.ModifierHabCost)
+		str += fmt.Sprintf(" - 🏠💲 %1.3gx", c.ModifierHabCost)
 	}
 	str += "\n"
 	estStr := c.EstimatedDuration.Round(time.Minute).String()
