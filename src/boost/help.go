@@ -219,6 +219,7 @@ func GetHelp(client dc.Client, guildID string, channelID string, userID string) 
 		fmt.Fprintf(&builder, "%s : Earnings Bonus details\n", bottools.GetFormattedCommand("eb"))
 		fmt.Fprintf(&builder, "%s : Rerun evaluation\n", bottools.GetFormattedCommand("rerun-eval active"))
 		fmt.Fprintf(&builder, "%s : Last occurrance of every event.\n", bottools.GetFormattedCommand("events"))
+		fmt.Fprintf(&builder, "%s : Contract activity and history graphs.\n", bottools.GetFormattedCommand("graph"))
 		fmt.Fprintf(&builder, "%s : Timer tool\n", bottools.GetFormattedCommand("timer"))
 
 		field = append(field, dc.EmbedField{
