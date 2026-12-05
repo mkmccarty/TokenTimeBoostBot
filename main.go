@@ -144,6 +144,7 @@ const slashRoll string = "roll"
 const slashWatch string = "watch"
 const slashActAs string = "act-as"
 const slashStatus string = "status"
+const slashGraph string = "graph"
 
 // const slashSignup string = "signup"
 var bot = dc.NewBot()
@@ -349,6 +350,7 @@ var (
 		"dashboard_btn":           func(e *dc.ComponentEvent) { dashboard.HandleDashboardComponent(botClient(), e) },
 		"mint_preview":            mint.HandleMintPreview,
 		"chart":                   boost.HandleChartReactions,
+		"graph_view":              boost.HandleGraphComponent,
 		"rerun_lb":                boost.HandleLeaderboardRerunReactions,
 		"lb_list":                 leaderboard.HandleLBListComponent,
 		"lb_stats":                leaderboard.HandleLBStatsComponent,
@@ -583,6 +585,12 @@ func setupCommands() {
 			AppCmd:   boost.GetSlashStatusCommand(slashStatus),
 			Category: CmdCategoryGlobal,
 			Handler:  boost.HandleStatusCommand,
+		},
+		{
+			AppCmd:       boost.GetSlashGraphCommand(slashGraph),
+			Category:     CmdCategoryGlobal,
+			Handler:      boost.HandleGraphCommand,
+			Autocomplete: boost.HandleGraphAutoComplete,
 		},
 
 		{
