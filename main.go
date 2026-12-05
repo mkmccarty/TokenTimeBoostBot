@@ -350,7 +350,7 @@ var (
 		"dashboard_btn":           func(e *dc.ComponentEvent) { dashboard.HandleDashboardComponent(botClient(), e) },
 		"mint_preview":            mint.HandleMintPreview,
 		"chart":                   boost.HandleChartReactions,
-		"graph_view":              boost.HandleGraphComponent,
+		"graph_view":              func(e *dc.ComponentEvent) { boost.HandleGraphComponent(botClient(), e) },
 		"rerun_lb":                boost.HandleLeaderboardRerunReactions,
 		"lb_list":                 leaderboard.HandleLBListComponent,
 		"lb_stats":                leaderboard.HandleLBStatsComponent,
@@ -589,7 +589,7 @@ func setupCommands() {
 		{
 			AppCmd:       boost.GetSlashGraphCommand(slashGraph),
 			Category:     CmdCategoryGlobal,
-			Handler:      boost.HandleGraphCommand,
+			Handler:      func(e *dc.CommandEvent) { boost.HandleGraphCommand(botClient(), e) },
 			Autocomplete: boost.HandleGraphAutoComplete,
 		},
 
