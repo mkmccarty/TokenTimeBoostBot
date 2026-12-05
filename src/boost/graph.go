@@ -15,19 +15,25 @@ import (
 )
 
 const (
-	graphOptionName             = "name"
-	graphComponentPrefix        = "graph_view"
-	defaultAssumedRunDuration   = time.Hour
-	maxBoostPhaseDuration       = 12 * time.Hour
-	importedCoopStartGrace      = 2 * time.Hour
-	graphIDActivityAll          = "activity-all"
-	graphIDActivityOverview     = "activity-overview"
-	graphIDActivityChill        = "activity-chill"
-	graphIDActivityACO          = "activity-aco"
-	graphIDActivityFastrun      = "activity-fastrun"
-	graphIDActivityLeaderboard  = "activity-leaderboard"
-	graphDefaultSelectionID     = graphIDActivityAll
-	sqliteContractDataPathCheck = "ttbb-data/ContractData.sqlite"
+	graphOptionName                  = "name"
+	graphComponentPrefix             = "graph_view"
+	defaultAssumedRunDuration        = time.Hour
+	maxBoostPhaseDuration            = 12 * time.Hour
+	importedCoopStartGrace           = 2 * time.Hour
+	graphIDActivityAll               = "activity-all"
+	graphIDActivityOverview          = "activity-overview"
+	graphIDActivityChill             = "activity-chill"
+	graphIDActivityACO               = "activity-aco"
+	graphIDActivityFastrun           = "activity-fastrun"
+	graphIDActivityLeaderboard       = "activity-leaderboard"
+	graphIDServerActivityAll         = "server-activity-all"
+	graphIDServerActivityOverview    = "server-activity-overview"
+	graphIDServerActivityChill       = "server-activity-chill"
+	graphIDServerActivityACO         = "server-activity-aco"
+	graphIDServerActivityFastrun     = "server-activity-fastrun"
+	graphIDServerActivityLeaderboard = "server-activity-leaderboard"
+	graphDefaultSelectionID          = graphIDActivityAll
+	sqliteContractDataPathCheck      = "ttbb-data/ContractData.sqlite"
 )
 
 // graphDayNames orders the 7 days starting Monday (matching Egg, Inc.'s Mon/Wed/Fri contract week).
@@ -44,6 +50,11 @@ var trackedPlaystyles = [4]int{
 	ContractPlaystyleLeaderboard,
 }
 
+type contractLocationSummary struct {
+	GuildID   string `json:"GuildID"`
+	GuildName string `json:"GuildName"`
+}
+
 type contractBoosterSummary struct {
 	BoostState int       `json:"BoostState"`
 	StartTime  time.Time `json:"StartTime"`
@@ -55,6 +66,7 @@ type contractRunRecord struct {
 	ContractHash     string                            `json:"ContractHash"`
 	ContractID       string                            `json:"ContractID"`
 	CoopID           string                            `json:"CoopID"`
+	Location         []contractLocationSummary         `json:"Location"`
 	PredictionSignup bool                              `json:"PredictionSignup"`
 	State            int                               `json:"State"`
 	PlayStyle        int                               `json:"PlayStyle"`
@@ -129,23 +141,27 @@ func (s *PlaystyleActivityStats) HourTotals() ([24]float64, [24]int) {
 
 // ContractActivityDataset contains all-time activity across combined and individual playstyles.
 type ContractActivityDataset struct {
-	Combined    PlaystyleActivityStats
-	ByPlayStyle map[int]*PlaystyleActivityStats
-	OtherRuns   int
-	OtherHours  [24]float64
-	Timezone    string
+	Combined     PlaystyleActivityStats
+	ByPlayStyle  map[int]*PlaystyleActivityStats
+	OtherRuns    int
+	OtherHours   [24]float64
+	Timezone     string
+	ServerScoped bool
+	ScopeLabel   string
 }
 
 type graphSpec struct {
-	ID          string
-	Name        string
-	SelectLabel string
-	Description string
-	EmojiName   string
-	BotEmoji    string
-	AccentColor int
-	Keywords    []string
-	Render      func() ([]byte, string, error)
+	ID            string
+	CounterpartID string
+	ServerOnly    bool
+	Name          string
+	SelectLabel   string
+	Description   string
+	EmojiName     string
+	BotEmoji      string
+	AccentColor   int
+	Keywords      []string
+	Render        func(guildID, guildName string) ([]byte, string, error)
 }
 
 // graphContractRecordsLoader allows tests to supply deterministic records without touching on-disk SQLite.
@@ -153,114 +169,251 @@ var graphContractRecordsLoader = loadAllContractRunRecords
 
 func getGraphRegistry() []graphSpec {
 	return []graphSpec{
+		// All-Servers (Global) Views
 		{
-			ID:          graphIDActivityAll,
-			Name:        "Contract Activity: All Playstyles (Combined)",
-			SelectLabel: "All Playstyles (Combined)",
-			Description: "All-time contract runs by day & hour across all playstyles",
-			EmojiName:   "📊",
-			AccentColor: 0xF1C40F,
-			Keywords:    []string{"all", "combined", "total", "activity", "hours", "contracts"},
-			Render: func() ([]byte, string, error) {
-				ds, err := loadAndAggregateActivity()
+			ID:            graphIDActivityAll,
+			CounterpartID: graphIDServerActivityAll,
+			ServerOnly:    false,
+			Name:          "All Servers: All Playstyles (Combined)",
+			SelectLabel:   "All Servers: All Playstyles",
+			Description:   "All-time contract runs across all servers & playstyles",
+			EmojiName:     "📊",
+			AccentColor:   0xF1C40F,
+			Keywords:      []string{"all", "global", "combined", "total", "activity", "hours", "contracts"},
+			Render: func(_, _ string) ([]byte, string, error) {
+				ds, err := loadAndAggregateActivity("", "")
 				if err != nil {
 					return nil, "", err
 				}
 				img, err := RenderContractActivityGraph(&ds, 0, true)
-				return img, buildActivitySummaryLine(&ds.Combined, ds.Timezone, true), err
+				return img, buildActivitySummaryLine(&ds, &ds.Combined, true), err
 			},
 		},
 		{
-			ID:          graphIDActivityOverview,
-			Name:        "Contract Activity: Playstyles Comparison (4-up)",
-			SelectLabel: "Playstyles Comparison (4-up)",
-			Description: "Side-by-side 7-day x 24-hour heatmaps for all 4 playstyles",
-			EmojiName:   "🗂️",
-			AccentColor: 0x9B59B6,
-			Keywords:    []string{"compare", "comparison", "overview", "grid", "styles", "playstyles"},
-			Render: func() ([]byte, string, error) {
-				ds, err := loadAndAggregateActivity()
+			ID:            graphIDActivityOverview,
+			CounterpartID: graphIDServerActivityOverview,
+			ServerOnly:    false,
+			Name:          "All Servers: Playstyles Comparison (4-up)",
+			SelectLabel:   "All Servers: Playstyles (4-up)",
+			Description:   "Side-by-side 7x24 heatmaps for all 4 playstyles across all servers",
+			EmojiName:     "🗂️",
+			AccentColor:   0x9B59B6,
+			Keywords:      []string{"all", "global", "compare", "comparison", "overview", "grid", "styles", "playstyles"},
+			Render: func(_, _ string) ([]byte, string, error) {
+				ds, err := loadAndAggregateActivity("", "")
 				if err != nil {
 					return nil, "", err
 				}
 				img, err := RenderContractActivityComparisonGraph(&ds)
-				return img, buildActivitySummaryLine(&ds.Combined, ds.Timezone, true), err
+				return img, buildActivitySummaryLine(&ds, &ds.Combined, true), err
 			},
 		},
 		{
-			ID:          graphIDActivityChill,
-			Name:        "Contract Activity: Chill",
-			SelectLabel: "Chill Playstyle",
-			Description: "All-time Chill contract activity by day & start hour",
-			EmojiName:   "🟦",
-			BotEmoji:    "chill",
-			AccentColor: 0x38BDF8,
-			Keywords:    []string{"chill", "activity", "blue"},
-			Render: func() ([]byte, string, error) {
-				ds, err := loadAndAggregateActivity()
+			ID:            graphIDActivityChill,
+			CounterpartID: graphIDServerActivityChill,
+			ServerOnly:    false,
+			Name:          "All Servers: Chill",
+			SelectLabel:   "All Servers: Chill",
+			Description:   "All-time Chill contract activity across all servers",
+			EmojiName:     "🟦",
+			BotEmoji:      "chill",
+			AccentColor:   0x38BDF8,
+			Keywords:      []string{"all", "global", "chill", "activity", "blue"},
+			Render: func(_, _ string) ([]byte, string, error) {
+				ds, err := loadAndAggregateActivity("", "")
 				if err != nil {
 					return nil, "", err
 				}
 				stats := ds.StatsForPlaystyle(ContractPlaystyleChill)
 				img, err := RenderContractActivityGraph(&ds, ContractPlaystyleChill, false)
-				return img, buildActivitySummaryLine(stats, ds.Timezone, false), err
+				return img, buildActivitySummaryLine(&ds, stats, false), err
 			},
 		},
 		{
-			ID:          graphIDActivityACO,
-			Name:        "Contract Activity: ACO Cooperative",
-			SelectLabel: "ACO Cooperative Playstyle",
-			Description: "All-time ACO Cooperative contract activity by day & start hour",
-			EmojiName:   "🟩",
-			BotEmoji:    "aco",
-			AccentColor: 0x34D399,
-			Keywords:    []string{"aco", "cooperative", "activity", "green"},
-			Render: func() ([]byte, string, error) {
-				ds, err := loadAndAggregateActivity()
+			ID:            graphIDActivityACO,
+			CounterpartID: graphIDServerActivityACO,
+			ServerOnly:    false,
+			Name:          "All Servers: ACO Cooperative",
+			SelectLabel:   "All Servers: ACO Cooperative",
+			Description:   "All-time ACO Cooperative contract activity across all servers",
+			EmojiName:     "🟩",
+			BotEmoji:      "aco",
+			AccentColor:   0x34D399,
+			Keywords:      []string{"all", "global", "aco", "cooperative", "activity", "green"},
+			Render: func(_, _ string) ([]byte, string, error) {
+				ds, err := loadAndAggregateActivity("", "")
 				if err != nil {
 					return nil, "", err
 				}
 				stats := ds.StatsForPlaystyle(ContractPlaystyleACOCooperative)
 				img, err := RenderContractActivityGraph(&ds, ContractPlaystyleACOCooperative, false)
-				return img, buildActivitySummaryLine(stats, ds.Timezone, false), err
+				return img, buildActivitySummaryLine(&ds, stats, false), err
 			},
 		},
 		{
-			ID:          graphIDActivityFastrun,
-			Name:        "Contract Activity: Fastrun",
-			SelectLabel: "Fastrun Playstyle",
-			Description: "All-time Fastrun contract activity by day & start hour",
-			EmojiName:   "🟧",
-			BotEmoji:    "fastrun",
-			AccentColor: 0xFB923C,
-			Keywords:    []string{"fastrun", "fast", "speedrun", "activity", "orange"},
-			Render: func() ([]byte, string, error) {
-				ds, err := loadAndAggregateActivity()
+			ID:            graphIDActivityFastrun,
+			CounterpartID: graphIDServerActivityFastrun,
+			ServerOnly:    false,
+			Name:          "All Servers: Fastrun",
+			SelectLabel:   "All Servers: Fastrun",
+			Description:   "All-time Fastrun contract activity across all servers",
+			EmojiName:     "🟧",
+			BotEmoji:      "fastrun",
+			AccentColor:   0xFB923C,
+			Keywords:      []string{"all", "global", "fastrun", "fast", "speedrun", "activity", "orange"},
+			Render: func(_, _ string) ([]byte, string, error) {
+				ds, err := loadAndAggregateActivity("", "")
 				if err != nil {
 					return nil, "", err
 				}
 				stats := ds.StatsForPlaystyle(ContractPlaystyleFastrun)
 				img, err := RenderContractActivityGraph(&ds, ContractPlaystyleFastrun, false)
-				return img, buildActivitySummaryLine(stats, ds.Timezone, false), err
+				return img, buildActivitySummaryLine(&ds, stats, false), err
 			},
 		},
 		{
-			ID:          graphIDActivityLeaderboard,
-			Name:        "Contract Activity: Leaderboard",
-			SelectLabel: "Leaderboard Playstyle",
-			Description: "All-time Leaderboard contract activity by day & start hour",
-			EmojiName:   "🟥",
-			BotEmoji:    "leaderboard",
-			AccentColor: 0xF87171,
-			Keywords:    []string{"leaderboard", "lb", "activity", "red"},
-			Render: func() ([]byte, string, error) {
-				ds, err := loadAndAggregateActivity()
+			ID:            graphIDActivityLeaderboard,
+			CounterpartID: graphIDServerActivityLeaderboard,
+			ServerOnly:    false,
+			Name:          "All Servers: Leaderboard",
+			SelectLabel:   "All Servers: Leaderboard",
+			Description:   "All-time Leaderboard contract activity across all servers",
+			EmojiName:     "🟥",
+			BotEmoji:      "leaderboard",
+			AccentColor:   0xF87171,
+			Keywords:      []string{"all", "global", "leaderboard", "lb", "activity", "red"},
+			Render: func(_, _ string) ([]byte, string, error) {
+				ds, err := loadAndAggregateActivity("", "")
 				if err != nil {
 					return nil, "", err
 				}
 				stats := ds.StatsForPlaystyle(ContractPlaystyleLeaderboard)
 				img, err := RenderContractActivityGraph(&ds, ContractPlaystyleLeaderboard, false)
-				return img, buildActivitySummaryLine(stats, ds.Timezone, false), err
+				return img, buildActivitySummaryLine(&ds, stats, false), err
+			},
+		},
+
+		// Server-Limited Views
+		{
+			ID:            graphIDServerActivityAll,
+			CounterpartID: graphIDActivityAll,
+			ServerOnly:    true,
+			Name:          "This Server: All Playstyles (Combined)",
+			SelectLabel:   "This Server: All Playstyles",
+			Description:   "Contract runs on this server across all playstyles",
+			EmojiName:     "🏠",
+			AccentColor:   0xF1C40F,
+			Keywords:      []string{"server", "this", "local", "guild", "combined", "all", "activity"},
+			Render: func(guildID, guildName string) ([]byte, string, error) {
+				ds, err := loadAndAggregateActivity(guildID, guildName)
+				if err != nil {
+					return nil, "", err
+				}
+				img, err := RenderContractActivityGraph(&ds, 0, true)
+				return img, buildActivitySummaryLine(&ds, &ds.Combined, true), err
+			},
+		},
+		{
+			ID:            graphIDServerActivityOverview,
+			CounterpartID: graphIDActivityOverview,
+			ServerOnly:    true,
+			Name:          "This Server: Playstyles Comparison (4-up)",
+			SelectLabel:   "This Server: Playstyles (4-up)",
+			Description:   "Side-by-side 7x24 heatmaps for all 4 playstyles on this server",
+			EmojiName:     "🏠",
+			AccentColor:   0x9B59B6,
+			Keywords:      []string{"server", "this", "local", "guild", "compare", "comparison", "overview", "grid", "playstyles"},
+			Render: func(guildID, guildName string) ([]byte, string, error) {
+				ds, err := loadAndAggregateActivity(guildID, guildName)
+				if err != nil {
+					return nil, "", err
+				}
+				img, err := RenderContractActivityComparisonGraph(&ds)
+				return img, buildActivitySummaryLine(&ds, &ds.Combined, true), err
+			},
+		},
+		{
+			ID:            graphIDServerActivityChill,
+			CounterpartID: graphIDActivityChill,
+			ServerOnly:    true,
+			Name:          "This Server: Chill",
+			SelectLabel:   "This Server: Chill",
+			Description:   "All-time Chill contract activity on this server",
+			EmojiName:     "🟦",
+			BotEmoji:      "chill",
+			AccentColor:   0x38BDF8,
+			Keywords:      []string{"server", "this", "local", "guild", "chill", "activity", "blue"},
+			Render: func(guildID, guildName string) ([]byte, string, error) {
+				ds, err := loadAndAggregateActivity(guildID, guildName)
+				if err != nil {
+					return nil, "", err
+				}
+				stats := ds.StatsForPlaystyle(ContractPlaystyleChill)
+				img, err := RenderContractActivityGraph(&ds, ContractPlaystyleChill, false)
+				return img, buildActivitySummaryLine(&ds, stats, false), err
+			},
+		},
+		{
+			ID:            graphIDServerActivityACO,
+			CounterpartID: graphIDActivityACO,
+			ServerOnly:    true,
+			Name:          "This Server: ACO Cooperative",
+			SelectLabel:   "This Server: ACO Cooperative",
+			Description:   "All-time ACO Cooperative contract activity on this server",
+			EmojiName:     "🟩",
+			BotEmoji:      "aco",
+			AccentColor:   0x34D399,
+			Keywords:      []string{"server", "this", "local", "guild", "aco", "cooperative", "activity", "green"},
+			Render: func(guildID, guildName string) ([]byte, string, error) {
+				ds, err := loadAndAggregateActivity(guildID, guildName)
+				if err != nil {
+					return nil, "", err
+				}
+				stats := ds.StatsForPlaystyle(ContractPlaystyleACOCooperative)
+				img, err := RenderContractActivityGraph(&ds, ContractPlaystyleACOCooperative, false)
+				return img, buildActivitySummaryLine(&ds, stats, false), err
+			},
+		},
+		{
+			ID:            graphIDServerActivityFastrun,
+			CounterpartID: graphIDActivityFastrun,
+			ServerOnly:    true,
+			Name:          "This Server: Fastrun",
+			SelectLabel:   "This Server: Fastrun",
+			Description:   "All-time Fastrun contract activity on this server",
+			EmojiName:     "🟧",
+			BotEmoji:      "fastrun",
+			AccentColor:   0xFB923C,
+			Keywords:      []string{"server", "this", "local", "guild", "fastrun", "fast", "speedrun", "activity", "orange"},
+			Render: func(guildID, guildName string) ([]byte, string, error) {
+				ds, err := loadAndAggregateActivity(guildID, guildName)
+				if err != nil {
+					return nil, "", err
+				}
+				stats := ds.StatsForPlaystyle(ContractPlaystyleFastrun)
+				img, err := RenderContractActivityGraph(&ds, ContractPlaystyleFastrun, false)
+				return img, buildActivitySummaryLine(&ds, stats, false), err
+			},
+		},
+		{
+			ID:            graphIDServerActivityLeaderboard,
+			CounterpartID: graphIDActivityLeaderboard,
+			ServerOnly:    true,
+			Name:          "This Server: Leaderboard",
+			SelectLabel:   "This Server: Leaderboard",
+			Description:   "All-time Leaderboard contract activity on this server",
+			EmojiName:     "🟥",
+			BotEmoji:      "leaderboard",
+			AccentColor:   0xF87171,
+			Keywords:      []string{"server", "this", "local", "guild", "leaderboard", "lb", "activity", "red"},
+			Render: func(guildID, guildName string) ([]byte, string, error) {
+				ds, err := loadAndAggregateActivity(guildID, guildName)
+				if err != nil {
+					return nil, "", err
+				}
+				stats := ds.StatsForPlaystyle(ContractPlaystyleLeaderboard)
+				img, err := RenderContractActivityGraph(&ds, ContractPlaystyleLeaderboard, false)
+				return img, buildActivitySummaryLine(&ds, stats, false), err
 			},
 		},
 	}
@@ -290,6 +443,16 @@ func findGraphSpec(idOrQuery string) (graphSpec, bool) {
 	return graphSpec{}, false
 }
 
+func resolveGuildDisplayName(client dc.Client, guildID string) string {
+	if guildID == "" || client == nil {
+		return ""
+	}
+	if g, err := client.Guild(guildID); err == nil && g != nil {
+		return strings.TrimSpace(g.Name)
+	}
+	return ""
+}
+
 // GetSlashGraphCommand returns the /graph command definition with an autocomplete graph selector.
 func GetSlashGraphCommand(cmd string) *dc.Command {
 	command := anywhereCommand(cmd, "Display visual graphs of bot contract history and activity.")
@@ -313,10 +476,14 @@ func HandleGraphAutoComplete(e *dc.AutocompleteEvent) {
 	if name, value := e.FocusedOption(); name == graphOptionName {
 		search = strings.ToLower(strings.TrimSpace(value))
 	}
+	inGuild := e.GuildID() != ""
 
 	registry := getGraphRegistry()
 	choices := make([]dc.Choice[string], 0, len(registry))
 	for _, spec := range registry {
+		if spec.ServerOnly && !inGuild {
+			continue
+		}
 		if search != "" {
 			matched := strings.Contains(strings.ToLower(spec.Name), search) ||
 				strings.Contains(strings.ToLower(spec.ID), search) ||
@@ -346,7 +513,7 @@ func HandleGraphAutoComplete(e *dc.AutocompleteEvent) {
 }
 
 // HandleGraphCommand handles the /graph slash command.
-func HandleGraphCommand(e *dc.CommandEvent) {
+func HandleGraphCommand(client dc.Client, e *dc.CommandEvent) {
 	if e == nil {
 		return
 	}
@@ -364,9 +531,19 @@ func HandleGraphCommand(e *dc.CommandEvent) {
 		return
 	}
 
+	guildID := e.GuildID()
+	if spec.ServerOnly && guildID == "" {
+		_ = e.Respond(dc.Message{
+			Content:   "Server-specific graphs can only be run inside a Discord server.",
+			Ephemeral: true,
+		})
+		return
+	}
+
 	_ = e.Defer(false)
 
-	components, files, err := buildGraphMessagePayload(spec)
+	guildName := resolveGuildDisplayName(client, guildID)
+	components, files, err := buildGraphMessagePayload(spec, guildID, guildName)
 	if err != nil {
 		log.Printf("Error generating graph %s: %v", spec.ID, err)
 		_ = e.Followup(dc.Message{
@@ -384,8 +561,8 @@ func HandleGraphCommand(e *dc.CommandEvent) {
 	}
 }
 
-// HandleGraphComponent handles graph switcher dropdown, Refresh, and Close interactions.
-func HandleGraphComponent(e *dc.ComponentEvent) {
+// HandleGraphComponent handles graph switcher dropdown, scope toggle, Refresh, and Close interactions.
+func HandleGraphComponent(client dc.Client, e *dc.ComponentEvent) {
 	if e == nil {
 		return
 	}
@@ -394,6 +571,8 @@ func HandleGraphComponent(e *dc.ComponentEvent) {
 		_ = e.Respond(dc.Message{Content: "Invalid graph control interaction.", Ephemeral: true})
 		return
 	}
+
+	guildID := e.GuildID()
 
 	switch parts[1] {
 	case "close":
@@ -417,11 +596,16 @@ func HandleGraphComponent(e *dc.ComponentEvent) {
 			_ = e.Respond(dc.Message{Content: "Unknown graph selection.", Ephemeral: true})
 			return
 		}
+		if spec.ServerOnly && guildID == "" {
+			_ = e.Respond(dc.Message{Content: "Server-specific graphs can only be viewed inside a Discord server.", Ephemeral: true})
+			return
+		}
 		if err := e.DeferUpdate(); err != nil {
 			log.Printf("Error deferring graph select: %v", err)
 			return
 		}
-		components, files, err := buildGraphMessagePayload(spec)
+		guildName := resolveGuildDisplayName(client, guildID)
+		components, files, err := buildGraphMessagePayload(spec, guildID, guildName)
 		if err != nil {
 			log.Printf("Error rendering selected graph %s: %v", spec.ID, err)
 			return
@@ -434,7 +618,7 @@ func HandleGraphComponent(e *dc.ComponentEvent) {
 			log.Printf("Error updating graph response: %v", err)
 		}
 
-	case "refresh":
+	case "refresh", "scope":
 		targetID := graphDefaultSelectionID
 		if len(parts) >= 3 && parts[2] != "" {
 			targetID = parts[2]
@@ -443,13 +627,18 @@ func HandleGraphComponent(e *dc.ComponentEvent) {
 		if !ok {
 			spec = getGraphRegistry()[0]
 		}
-		if err := e.DeferUpdate(); err != nil {
-			log.Printf("Error deferring graph refresh: %v", err)
+		if spec.ServerOnly && guildID == "" {
+			_ = e.Respond(dc.Message{Content: "Server-specific graphs can only be viewed inside a Discord server.", Ephemeral: true})
 			return
 		}
-		components, files, err := buildGraphMessagePayload(spec)
+		if err := e.DeferUpdate(); err != nil {
+			log.Printf("Error deferring graph %s: %v", parts[1], err)
+			return
+		}
+		guildName := resolveGuildDisplayName(client, guildID)
+		components, files, err := buildGraphMessagePayload(spec, guildID, guildName)
 		if err != nil {
-			log.Printf("Error refreshing graph %s: %v", spec.ID, err)
+			log.Printf("Error updating graph %s: %v", spec.ID, err)
 			return
 		}
 		if err := e.EditResponse(dc.Message{
@@ -457,7 +646,7 @@ func HandleGraphComponent(e *dc.ComponentEvent) {
 			Files:           files,
 			AllowedMentions: &dc.AllowedMentions{},
 		}); err != nil {
-			log.Printf("Error refreshing graph message: %v", err)
+			log.Printf("Error editing graph message: %v", err)
 		}
 
 	default:
@@ -465,8 +654,8 @@ func HandleGraphComponent(e *dc.ComponentEvent) {
 	}
 }
 
-func buildGraphMessagePayload(spec graphSpec) ([]dc.LayoutComponent, []dc.File, error) {
-	imgBytes, summaryLine, err := spec.Render()
+func buildGraphMessagePayload(spec graphSpec, guildID, guildName string) ([]dc.LayoutComponent, []dc.File, error) {
+	imgBytes, summaryLine, err := spec.Render(guildID, guildName)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -496,9 +685,13 @@ func buildGraphMessagePayload(spec graphSpec) ([]dc.LayoutComponent, []dc.File, 
 		})
 	}
 
+	inGuild := guildID != ""
 	registry := getGraphRegistry()
 	selectOpts := make([]dc.SelectOption, 0, len(registry))
 	for _, g := range registry {
+		if g.ServerOnly && !inGuild {
+			continue
+		}
 		var emoji *dc.Emoji
 		if g.BotEmoji != "" {
 			emoji = ei.GetBotComponentEmoji(g.BotEmoji)
@@ -514,6 +707,36 @@ func buildGraphMessagePayload(spec graphSpec) ([]dc.LayoutComponent, []dc.File, 
 			Emoji:       emoji,
 		})
 	}
+
+	buttons := make([]dc.InteractiveComponent, 0, 3)
+	if inGuild && spec.CounterpartID != "" {
+		toggleLabel := "This Server"
+		toggleEmoji := "🏠"
+		if spec.ServerOnly {
+			toggleLabel = "All Servers"
+			toggleEmoji = "🌐"
+		}
+		buttons = append(buttons, dc.Button{
+			Label:    toggleLabel,
+			Style:    dc.ButtonPrimary,
+			CustomID: fmt.Sprintf("%s#scope#%s", graphComponentPrefix, spec.CounterpartID),
+			Emoji:    &dc.Emoji{Name: toggleEmoji},
+		})
+	}
+	buttons = append(buttons,
+		dc.Button{
+			Label:    "Refresh",
+			Style:    dc.ButtonSecondary,
+			CustomID: fmt.Sprintf("%s#refresh#%s", graphComponentPrefix, spec.ID),
+			Emoji:    &dc.Emoji{Name: "🔄"},
+		},
+		dc.Button{
+			Label:    "Close",
+			Style:    dc.ButtonDanger,
+			CustomID: graphComponentPrefix + "#close",
+			Emoji:    &dc.Emoji{Name: "✖️"},
+		},
+	)
 
 	minValues := 1
 	components := []dc.LayoutComponent{
@@ -533,38 +756,38 @@ func buildGraphMessagePayload(spec graphSpec) ([]dc.LayoutComponent, []dc.File, 
 			},
 		},
 		dc.ActionRow{
-			Components: []dc.InteractiveComponent{
-				dc.Button{
-					Label:    "Refresh",
-					Style:    dc.ButtonSecondary,
-					CustomID: fmt.Sprintf("%s#refresh#%s", graphComponentPrefix, spec.ID),
-					Emoji:    &dc.Emoji{Name: "🔄"},
-				},
-				dc.Button{
-					Label:    "Close",
-					Style:    dc.ButtonDanger,
-					CustomID: graphComponentPrefix + "#close",
-					Emoji:    &dc.Emoji{Name: "✖️"},
-				},
-			},
+			Components: buttons,
 		},
 	}
 
 	return components, files, nil
 }
 
-func buildActivitySummaryLine(stats *PlaystyleActivityStats, tzLabel string, isCombined bool) string {
+func buildActivitySummaryLine(ds *ContractActivityDataset, stats *PlaystyleActivityStats, isCombined bool) string {
+	scopePrefix := "All Servers"
+	if ds != nil && ds.ServerScoped {
+		if strings.TrimSpace(ds.ScopeLabel) != "" {
+			scopePrefix = ds.ScopeLabel
+		} else {
+			scopePrefix = "This Server"
+		}
+	}
+	styleScope := "All Playstyles"
+	if stats != nil && !isCombined {
+		styleScope = stats.Label
+	}
 	if stats == nil || stats.TotalRuns == 0 {
-		return "-# No completed or active contract runs recorded yet."
+		return fmt.Sprintf("-# **%s — %s**: No completed or active contract runs recorded yet.", scopePrefix, styleScope)
 	}
 	peakDay, peakHour, peakVal := stats.PeakSlot()
-	scope := stats.Label
-	if isCombined {
-		scope = "All Playstyles"
+	tzLabel := "PT"
+	if ds != nil && ds.Timezone != "" {
+		tzLabel = ds.Timezone
 	}
 	return fmt.Sprintf(
-		"-# **%s**: **%d** runs · **%.1f** active bot hrs · Peak **%s %s %s** (%.1f hrs)",
-		scope,
+		"-# **%s — %s**: **%d** runs · **%.1f** active bot hrs · Peak **%s %s %s** (%.1f hrs)",
+		scopePrefix,
+		styleScope,
 		stats.TotalRuns,
 		stats.TotalActiveHours,
 		graphDayNames[peakDay],
@@ -574,12 +797,59 @@ func buildActivitySummaryLine(stats *PlaystyleActivityStats, tzLabel string, isC
 	)
 }
 
-func loadAndAggregateActivity() (ContractActivityDataset, error) {
+func loadAndAggregateActivity(guildID, guildName string) (ContractActivityDataset, error) {
 	records, err := graphContractRecordsLoader()
 	if err != nil {
 		return ContractActivityDataset{}, err
 	}
-	return AggregateContractActivity(records, KevinLoc), nil
+	if guildID == "" {
+		ds := AggregateContractActivity(records, KevinLoc)
+		ds.ScopeLabel = "All Servers"
+		return ds, nil
+	}
+	filtered, recordedGuildName := filterRecordsByGuild(records, guildID)
+	ds := AggregateContractActivity(filtered, KevinLoc)
+	ds.ServerScoped = true
+	switch {
+	case strings.TrimSpace(guildName) != "":
+		ds.ScopeLabel = strings.TrimSpace(guildName)
+	case recordedGuildName != "":
+		ds.ScopeLabel = recordedGuildName
+	default:
+		ds.ScopeLabel = "This Server"
+	}
+	return ds, nil
+}
+
+func filterRecordsByGuild(records []contractRunRecord, guildID string) ([]contractRunRecord, string) {
+	if guildID == "" {
+		return records, ""
+	}
+	filtered := make([]contractRunRecord, 0, len(records))
+	var latestName string
+	var latestTime time.Time
+	for _, r := range records {
+		matched := false
+		var candidateName string
+		for _, loc := range r.Location {
+			if loc.GuildID == guildID {
+				matched = true
+				if strings.TrimSpace(loc.GuildName) != "" {
+					candidateName = strings.TrimSpace(loc.GuildName)
+				}
+				break
+			}
+		}
+		if !matched {
+			continue
+		}
+		filtered = append(filtered, r)
+		if candidateName != "" && (latestName == "" || r.StartTime.After(latestTime)) {
+			latestName = candidateName
+			latestTime = r.StartTime
+		}
+	}
+	return filtered, latestName
 }
 
 func loadAllContractRunRecords() ([]contractRunRecord, error) {
@@ -663,8 +933,18 @@ func contractToRunRecord(c *Contract) contractRunRecord {
 	defer c.mutex.Unlock()
 
 	var chanID string
-	if len(c.Location) > 0 && c.Location[0] != nil {
-		chanID = c.Location[0].ChannelID
+	locations := make([]contractLocationSummary, 0, len(c.Location))
+	for idx, loc := range c.Location {
+		if loc == nil {
+			continue
+		}
+		if idx == 0 {
+			chanID = loc.ChannelID
+		}
+		locations = append(locations, contractLocationSummary{
+			GuildID:   loc.GuildID,
+			GuildName: loc.GuildName,
+		})
 	}
 
 	boosters := make(map[string]contractBoosterSummary, len(c.Boosters))
@@ -689,6 +969,7 @@ func contractToRunRecord(c *Contract) contractRunRecord {
 		ContractHash:     c.ContractHash,
 		ContractID:       c.ContractID,
 		CoopID:           c.CoopID,
+		Location:         locations,
 		PredictionSignup: c.PredictionSignup,
 		State:            c.State,
 		PlayStyle:        c.PlayStyle,
@@ -842,6 +1123,7 @@ func AggregateContractActivity(records []contractRunRecord, loc *time.Location) 
 		},
 		ByPlayStyle: make(map[int]*PlaystyleActivityStats, len(trackedPlaystyles)),
 		Timezone:    tzLabel,
+		ScopeLabel:  "All Servers",
 	}
 	for _, ps := range trackedPlaystyles {
 		ds.ByPlayStyle[ps] = &PlaystyleActivityStats{

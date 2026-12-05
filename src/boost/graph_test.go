@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"image/png"
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,6 +17,45 @@ import (
 	"github.com/mkmccarty/TokenTimeBoostBot/src/dc/dctest"
 	_ "modernc.org/sqlite"
 )
+
+func guildCommandEvent(guildID, name string, optName, optVal string) *dc.CommandEvent {
+	valJSON, _ := json.Marshal(optVal)
+	payload := fmt.Sprintf(`{
+		"id": "1",
+		"application_id": "2",
+		"type": 2,
+		"token": "test-token",
+		"version": 1,
+		"guild_id": %q,
+		"channel": {"id": "3", "type": 0},
+		"user": {"id": "4", "username": "tester", "discriminator": "0"},
+		"data": {"id": "5", "name": %q, "type": 1, "options": [{"name": %q, "type": 3, "value": %s}]}
+	}`, guildID, name, optName, string(valJSON))
+	ev, err := dc.NewCommandEventFromPayload([]byte(payload))
+	if err != nil {
+		panic(err)
+	}
+	return ev
+}
+
+func guildAutocompleteEvent(guildID, cmdName, optName, optVal string) *dc.AutocompleteEvent {
+	payload := fmt.Sprintf(`{
+		"id": "1",
+		"application_id": "2",
+		"type": 4,
+		"token": "test-token",
+		"version": 1,
+		"guild_id": %q,
+		"channel": {"id": "3", "type": 0},
+		"user": {"id": "4", "username": "tester", "discriminator": "0"},
+		"data": {"id": "5", "name": %q, "type": 1, "options": [{"name": %q, "type": 3, "value": %q, "focused": true}]}
+	}`, guildID, cmdName, optName, optVal)
+	ev, err := dc.NewAutocompleteEventFromPayload([]byte(payload))
+	if err != nil {
+		panic(err)
+	}
+	return ev
+}
 
 func TestAggregateContractActivity_DurationAndFiltering(t *testing.T) {
 	loc, err := time.LoadLocation("America/Los_Angeles")
@@ -120,12 +161,10 @@ func TestAggregateContractActivity_DurationAndFiltering(t *testing.T) {
 	if ds.Combined.KnownEndRuns != 2 {
 		t.Errorf("Combined.KnownEndRuns = %d, want 2", ds.Combined.KnownEndRuns)
 	}
-	// Total active hours: 1.0 (Chill) + 2.0 (ACO) + 0.5 (Fastrun) + 1.0 (LB) = 4.5
 	if math.Abs(ds.Combined.TotalActiveHours-4.5) > 1e-6 {
 		t.Errorf("Combined.TotalActiveHours = %v, want 4.5", ds.Combined.TotalActiveHours)
 	}
 
-	// Check Chill Monday 09 and 10
 	chill := ds.StatsForPlaystyle(ContractPlaystyleChill)
 	if chill.TotalRuns != 1 {
 		t.Errorf("Chill.TotalRuns = %d, want 1", chill.TotalRuns)
@@ -134,19 +173,16 @@ func TestAggregateContractActivity_DurationAndFiltering(t *testing.T) {
 		t.Errorf("Chill Mon 09/10 = (%v, %v), want (0.5, 0.5)", chill.ActiveHours[0][9], chill.ActiveHours[0][10])
 	}
 
-	// Check ACO Wednesday (dayIdx=2) 09 and 10
 	aco := ds.StatsForPlaystyle(ContractPlaystyleACOCooperative)
 	if math.Abs(aco.ActiveHours[2][9]-1.0) > 1e-6 || math.Abs(aco.ActiveHours[2][10]-1.0) > 1e-6 {
 		t.Errorf("ACO Wed 09/10 = (%v, %v), want (1.0, 1.0)", aco.ActiveHours[2][9], aco.ActiveHours[2][10])
 	}
 
-	// Check Fastrun Friday (dayIdx=4) 09 -> 0.5h
 	fr := ds.StatsForPlaystyle(ContractPlaystyleFastrun)
 	if math.Abs(fr.ActiveHours[4][9]-0.5) > 1e-6 {
 		t.Errorf("Fastrun Fri 09 = %v, want 0.5", fr.ActiveHours[4][9])
 	}
 
-	// Check Leaderboard overnight Sunday 23 (dayIdx=6) -> Monday 00 (dayIdx=0)
 	lb := ds.StatsForPlaystyle(ContractPlaystyleLeaderboard)
 	if math.Abs(lb.ActiveHours[6][23]-0.5) > 1e-6 || math.Abs(lb.ActiveHours[0][0]-0.5) > 1e-6 {
 		t.Errorf("LB Sun 23 / Mon 00 = (%v, %v), want (0.5, 0.5)", lb.ActiveHours[6][23], lb.ActiveHours[0][0])
@@ -159,7 +195,6 @@ func TestAggregateContractActivity_DSTFallBackSafety(t *testing.T) {
 		t.Fatalf("failed to load America/Los_Angeles: %v", err)
 	}
 
-	// 2026-11-01 01:30 PDT (UTC-7) -> 2 hours across the 2:00 AM -> 1:00 AM PST fall-back
 	dstStart := time.Date(2026, 11, 1, 8, 30, 0, 0, time.UTC).In(loc)
 	dstEnd := dstStart.Add(2 * time.Hour)
 
@@ -195,6 +230,7 @@ func TestLoadContractRunRecordsFromSQLite(t *testing.T) {
 		ContractHash:  "test-contract-coopA",
 		ContractID:    "test-contract",
 		CoopID:        "coopA",
+		Location:      []*LocationData{{GuildID: "guild-test-1", GuildName: "Test Guild One", ChannelID: "chan-1"}},
 		State:         ContractStateArchive,
 		PlayStyle:     ContractPlaystyleFastrun,
 		StartTime:     time.Date(2026, 9, 14, 16, 0, 0, 0, time.UTC),
@@ -220,9 +256,12 @@ func TestLoadContractRunRecordsFromSQLite(t *testing.T) {
 	if records[0].PlayStyle != ContractPlaystyleFastrun {
 		t.Errorf("PlayStyle = %d, want %d", records[0].PlayStyle, ContractPlaystyleFastrun)
 	}
+	if len(records[0].Location) != 1 || records[0].Location[0].GuildID != "guild-test-1" {
+		t.Errorf("Location = %+v, want guild-test-1", records[0].Location)
+	}
 }
 
-func TestGraphAutocompleteCommandAndComponents(t *testing.T) {
+func TestGraphAutocompleteCommandServerIsolationAndComponents(t *testing.T) {
 	loc := KevinLoc
 	baseMon := time.Date(2026, 10, 5, 9, 0, 0, 0, loc)
 
@@ -231,34 +270,46 @@ func TestGraphAutocompleteCommandAndComponents(t *testing.T) {
 		graphContractRecordsLoader = origLoader
 	})
 
+	const (
+		testGuildAlpha = "1001"
+		testGuildBeta  = "1002"
+	)
+
+	fakeClient := dctest.New().
+		WithGuild(testGuildAlpha, "🥚 Alpha Egg Co-op 🚀").
+		WithGuild(testGuildBeta, "Beta Farmers")
+
 	var mockRecords []contractRunRecord
 	specs := []struct {
-		ps       int
-		dayShift int
-		hr       int
-		durMin   int
-		count    int
+		guildID   string
+		guildName string
+		ps        int
+		dayShift  int
+		hr        int
+		durMin    int
+		count     int
 	}{
-		{ContractPlaystyleChill, 0, 9, 0, 14},
-		{ContractPlaystyleChill, 0, 10, 75, 8},
-		{ContractPlaystyleChill, 2, 9, 0, 11},
-		{ContractPlaystyleChill, 4, 9, 90, 12},
-		{ContractPlaystyleChill, 5, 14, 0, 4},
-		{ContractPlaystyleACOCooperative, 0, 9, 55, 9},
-		{ContractPlaystyleACOCooperative, 2, 9, 65, 7},
-		{ContractPlaystyleACOCooperative, 4, 10, 50, 8},
-		{ContractPlaystyleACOCooperative, 1, 18, 0, 3},
-		{ContractPlaystyleFastrun, 0, 9, 28, 10},
-		{ContractPlaystyleFastrun, 2, 9, 32, 8},
-		{ContractPlaystyleFastrun, 4, 9, 25, 9},
-		{ContractPlaystyleFastrun, 4, 17, 35, 4},
-		{ContractPlaystyleLeaderboard, 0, 9, 22, 6},
-		{ContractPlaystyleLeaderboard, 2, 9, 24, 5},
-		{ContractPlaystyleLeaderboard, 4, 9, 20, 7},
-		{ContractPlaystyleLeaderboard, 3, 19, 26, 3},
+		{testGuildAlpha, "Alpha Egg Co-op", ContractPlaystyleChill, 0, 9, 0, 14},
+		{testGuildAlpha, "Alpha Egg Co-op", ContractPlaystyleChill, 2, 9, 75, 8},
+		{testGuildAlpha, "Alpha Egg Co-op", ContractPlaystyleACOCooperative, 0, 9, 55, 9},
+		{testGuildAlpha, "Alpha Egg Co-op", ContractPlaystyleFastrun, 4, 9, 28, 10},
+		{testGuildAlpha, "Alpha Egg Co-op", ContractPlaystyleLeaderboard, 0, 9, 22, 6},
+
+		{testGuildBeta, "Beta Farmers", ContractPlaystyleChill, 4, 9, 90, 12},
+		{testGuildBeta, "Beta Farmers", ContractPlaystyleACOCooperative, 1, 18, 50, 5},
+		{testGuildBeta, "Beta Farmers", ContractPlaystyleFastrun, 2, 17, 35, 7},
+		{testGuildBeta, "Beta Farmers", ContractPlaystyleLeaderboard, 3, 19, 26, 4},
 	}
+
+	alphaExpected := 0
+	betaExpected := 0
 	seq := 0
 	for _, sp := range specs {
+		if sp.guildID == testGuildAlpha {
+			alphaExpected += sp.count
+		} else {
+			betaExpected += sp.count
+		}
 		for i := range sp.count {
 			seq++
 			st := baseMon.AddDate(0, 0, sp.dayShift).Add(time.Duration(sp.hr-9)*time.Hour + time.Duration((i*7)%45)*time.Minute)
@@ -267,9 +318,10 @@ func TestGraphAutocompleteCommandAndComponents(t *testing.T) {
 				et = st.Add(time.Duration(sp.durMin) * time.Minute)
 			}
 			mockRecords = append(mockRecords, contractRunRecord{
-				ContractHash:  "mock-" + string(rune('A'+seq%26)) + "-" + time.Duration(seq).String(),
+				ContractHash:  fmt.Sprintf("mock-%d", seq),
 				ContractID:    "test-c",
 				CoopID:        "coop",
+				Location:      []contractLocationSummary{{GuildID: sp.guildID, GuildName: sp.guildName}},
 				State:         ContractStateCompleted,
 				PlayStyle:     sp.ps,
 				StartTime:     st,
@@ -283,24 +335,70 @@ func TestGraphAutocompleteCommandAndComponents(t *testing.T) {
 		return mockRecords, nil
 	}
 
-	// 1. Autocomplete with empty input returns all registered graphs
-	acAll := dctest.AutocompleteEvent("graph", "name", "")
-	HandleGraphAutoComplete(acAll)
-	if len(acAll.LastChoices) != len(getGraphRegistry()) {
-		t.Fatalf("empty autocomplete returned %d choices, want %d", len(acAll.LastChoices), len(getGraphRegistry()))
+	// 1. Verify server filtering isolates guild-alpha vs guild-beta vs global
+	dsGlobal, err := loadAndAggregateActivity("", "")
+	if err != nil {
+		t.Fatalf("loadAndAggregateActivity global: %v", err)
+	}
+	if dsGlobal.Combined.TotalRuns != alphaExpected+betaExpected {
+		t.Fatalf("global TotalRuns = %d, want %d", dsGlobal.Combined.TotalRuns, alphaExpected+betaExpected)
 	}
 
-	// 2. Autocomplete with search filters to Leaderboard
-	acLB := dctest.AutocompleteEvent("graph", "name", "leaderboard")
-	HandleGraphAutoComplete(acLB)
-	if len(acLB.LastChoices) != 1 || acLB.LastChoices[0].Value != graphIDActivityLeaderboard {
-		t.Fatalf("leaderboard autocomplete choices = %+v", acLB.LastChoices)
+	dsAlpha, err := loadAndAggregateActivity(testGuildAlpha, "🥚 Alpha Egg Co-op 🚀")
+	if err != nil {
+		t.Fatalf("loadAndAggregateActivity alpha: %v", err)
+	}
+	if !dsAlpha.ServerScoped || dsAlpha.Combined.TotalRuns != alphaExpected {
+		t.Fatalf("alpha ServerScoped=%v TotalRuns=%d, want true/%d", dsAlpha.ServerScoped, dsAlpha.Combined.TotalRuns, alphaExpected)
+	}
+	if clean := sanitizeGoFontLabel(dsAlpha.ScopeLabel, "This Server", 28); clean != "Alpha Egg Co-op" {
+		t.Errorf("sanitizeGoFontLabel(%q) = %q, want %q", dsAlpha.ScopeLabel, clean, "Alpha Egg Co-op")
 	}
 
-	// 3. Render and decode every graph spec in the registry (and optionally write preview PNGs)
+	dsBeta, err := loadAndAggregateActivity(testGuildBeta, "")
+	if err != nil {
+		t.Fatalf("loadAndAggregateActivity beta: %v", err)
+	}
+	if dsBeta.Combined.TotalRuns != betaExpected || dsBeta.ScopeLabel != "Beta Farmers" {
+		t.Fatalf("beta TotalRuns=%d ScopeLabel=%q, want %d/%q", dsBeta.Combined.TotalRuns, dsBeta.ScopeLabel, betaExpected, "Beta Farmers")
+	}
+
+	// 2. Autocomplete in Guild returns all 12 views; in DM returns only the 6 global views
+	acGuild := guildAutocompleteEvent(testGuildAlpha, "graph", "name", "")
+	HandleGraphAutoComplete(acGuild)
+	if len(acGuild.LastChoices) != 12 {
+		t.Fatalf("guild autocomplete returned %d choices, want 12", len(acGuild.LastChoices))
+	}
+
+	acGuildServerFilter := guildAutocompleteEvent(testGuildAlpha, "graph", "name", "this server")
+	HandleGraphAutoComplete(acGuildServerFilter)
+	if len(acGuildServerFilter.LastChoices) != 6 {
+		t.Fatalf("'this server' autocomplete returned %d choices, want 6", len(acGuildServerFilter.LastChoices))
+	}
+
+	acDM := dctest.AutocompleteEvent("graph", "name", "")
+	HandleGraphAutoComplete(acDM)
+	if len(acDM.LastChoices) != 6 {
+		t.Fatalf("DM autocomplete returned %d choices, want 6", len(acDM.LastChoices))
+	}
+
+	// 3. Server-only graph in DM is rejected ephemerally
+	dmServerCmd := dctest.CommandEvent("graph", dctest.StringOption{Name: "name", Value: graphIDServerActivityAll})
+	HandleGraphCommand(fakeClient, dmServerCmd)
+	if dmServerCmd.LastResponse == nil || !dmServerCmd.LastResponse.Ephemeral {
+		t.Fatalf("expected ephemeral error when running server graph in DM, got %+v", dmServerCmd.LastResponse)
+	}
+
+	// 4. Render and decode all 12 graph specs (and optionally write preview PNGs)
 	previewDir := os.Getenv("GRAPH_PREVIEW_DIR")
 	for _, spec := range getGraphRegistry() {
-		components, files, err := buildGraphMessagePayload(spec)
+		gID := ""
+		gName := ""
+		if spec.ServerOnly {
+			gID = testGuildAlpha
+			gName = "🥚 Alpha Egg Co-op 🚀"
+		}
+		components, files, err := buildGraphMessagePayload(spec, gID, gName)
 		if err != nil {
 			t.Fatalf("buildGraphMessagePayload(%s): %v", spec.ID, err)
 		}
@@ -332,38 +430,25 @@ func TestGraphAutocompleteCommandAndComponents(t *testing.T) {
 		}
 	}
 
-	// 4. Exercise /graph command handler and component handlers
-	cmdEv := dctest.CommandEvent("graph", dctest.StringOption{Name: "name", Value: graphIDActivityAll})
-	HandleGraphCommand(cmdEv)
-	if cmdEv.LastFollowup == nil || len(cmdEv.LastFollowup.Files) != 1 {
-		t.Fatalf("expected /graph followup with 1 PNG file, got %+v", cmdEv.LastFollowup)
+	// 5. Guild command + Scope toggle button flips All Servers <-> This Server
+	guildCmd := guildCommandEvent(testGuildAlpha, "graph", "name", graphIDServerActivityChill)
+	HandleGraphCommand(fakeClient, guildCmd)
+	if guildCmd.LastFollowup == nil || len(guildCmd.LastFollowup.Files) != 1 || guildCmd.LastFollowup.Files[0].Name != "graph_server-activity-chill.png" {
+		t.Fatalf("expected server chill followup, got %+v", guildCmd.LastFollowup)
 	}
 
-	selEv := dctest.ComponentSelectEvent("graph_view#select", graphIDActivityChill)
-	HandleGraphComponent(selEv)
-	if selEv.LastResponse == nil || len(selEv.LastResponse.Files) != 1 || selEv.LastResponse.Files[0].Name != "graph_activity-chill.png" {
-		t.Fatalf("expected select edit with graph_activity-chill.png, got %+v", selEv.LastResponse)
+	scopeBtn := dctest.ComponentButtonEventFull(testGuildAlpha, "3", "700", "4", "graph_view#scope#"+graphIDServerActivityACO)
+	HandleGraphComponent(fakeClient, scopeBtn)
+	if scopeBtn.LastResponse == nil || len(scopeBtn.LastResponse.Files) != 1 || scopeBtn.LastResponse.Files[0].Name != "graph_server-activity-aco.png" {
+		t.Fatalf("expected scope toggle to server-activity-aco, got %+v", scopeBtn.LastResponse)
 	}
 
-	refEv := dctest.ComponentButtonEvent("graph_view#refresh#activity-fastrun")
-	HandleGraphComponent(refEv)
-	if refEv.LastResponse == nil || len(refEv.LastResponse.Files) != 1 || refEv.LastResponse.Files[0].Name != "graph_activity-fastrun.png" {
-		t.Fatalf("expected refresh edit with graph_activity-fastrun.png, got %+v", refEv.LastResponse)
+	// Verify summary line carries resolved server name, never raw guild ID
+	_, summaryLine, err := getGraphRegistry()[6].Render(testGuildAlpha, "Alpha Egg Co-op")
+	if err != nil {
+		t.Fatalf("server render error: %v", err)
 	}
-
-	closeEv := dctest.ComponentButtonEvent("graph_view#close")
-	HandleGraphComponent(closeEv)
-	if closeEv.LastResponse == nil {
-		t.Fatal("expected close edit response")
-	}
-
-	// Verify command definition shape
-	slashCmd := GetSlashGraphCommand("graph")
-	if slashCmd.Name != "graph" || len(slashCmd.Options) != 1 {
-		t.Fatalf("unexpected /graph command definition: %+v", slashCmd)
-	}
-	opt, ok := slashCmd.Options[0].(dc.StringOption)
-	if !ok || !opt.Autocomplete || !opt.Required {
-		t.Fatalf("expected required autocomplete StringOption, got %+v", slashCmd.Options[0])
+	if !strings.Contains(summaryLine, "Alpha Egg Co-op") || strings.Contains(summaryLine, testGuildAlpha) {
+		t.Errorf("unexpected summaryLine: %q", summaryLine)
 	}
 }

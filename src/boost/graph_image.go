@@ -8,6 +8,8 @@ import (
 	"image/draw"
 	"image/png"
 	"math"
+	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/image/font"
@@ -15,6 +17,7 @@ import (
 	"golang.org/x/image/font/gofont/gobold"
 	"golang.org/x/image/font/gofont/goregular"
 	"golang.org/x/image/font/opentype"
+	"golang.org/x/image/font/sfnt"
 	"golang.org/x/image/math/fixed"
 )
 
@@ -159,6 +162,53 @@ func contrastInkForBg(bg color.RGBA) color.RGBA {
 	return graphTextBright
 }
 
+var (
+	goRegularSFNTOnce sync.Once
+	goRegularSFNT     *sfnt.Font
+)
+
+func sanitizeGoFontLabel(raw string, fallback string, maxRunes int) string {
+	goRegularSFNTOnce.Do(func() {
+		if parsed, err := sfnt.Parse(goregular.TTF); err == nil {
+			goRegularSFNT = parsed
+		}
+	})
+	var buf sfnt.Buffer
+	var runes []rune
+	prevSpace := true
+	for _, r := range strings.TrimSpace(raw) {
+		if r == ' ' || r == '\t' {
+			if !prevSpace {
+				runes = append(runes, ' ')
+				prevSpace = true
+			}
+			continue
+		}
+		if r < 32 {
+			continue
+		}
+		if goRegularSFNT != nil {
+			idx, err := goRegularSFNT.GlyphIndex(&buf, r)
+			if err != nil || idx == 0 {
+				continue
+			}
+		} else if r > 126 {
+			continue
+		}
+		runes = append(runes, r)
+		prevSpace = false
+	}
+	cleaned := strings.TrimSpace(string(runes))
+	if cleaned == "" {
+		return fallback
+	}
+	rSlice := []rune(cleaned)
+	if maxRunes > 3 && len(rSlice) > maxRunes {
+		cleaned = strings.TrimSpace(string(rSlice[:maxRunes-1])) + "…"
+	}
+	return cleaned
+}
+
 func loadGoTTF(ttfBytes []byte, size float64) font.Face {
 	sf, err := opentype.Parse(ttfBytes)
 	if err == nil {
@@ -301,14 +351,22 @@ func RenderContractActivityGraph(ds *ContractActivityDataset, playStyle int, isC
 	stripeRect := image.Rect(headerRect.Min.X+14, headerRect.Min.Y+16, headerRect.Min.X+20, headerRect.Max.Y-16)
 	drawRoundedBox(img, stripeRect, 3, pal.Accent, nil)
 
-	titleText := fmt.Sprintf("Contract Activity — %s", pal.Name)
+	headingPrefix := "Contract Activity"
+	scopeFallback := "All Servers"
+	if ds.ServerScoped {
+		headingPrefix = "Server Activity"
+		scopeFallback = "This Server"
+	}
+	scopeLabel := sanitizeGoFontLabel(ds.ScopeLabel, scopeFallback, 28)
+
+	titleText := fmt.Sprintf("%s — %s", headingPrefix, pal.Name)
 	drawRuneStringBoldAt(img, f.title, f.titleFB, titleText, headerRect.Min.X+32, headerRect.Min.Y+42, graphTextBright)
 
 	tzLabel := ds.Timezone
 	if tzLabel == "" {
 		tzLabel = "PT"
 	}
-	subText := fmt.Sprintf("All-time start hour & active boosting load (%s) · 1h assumed when boost completion is unrecorded", tzLabel)
+	subDetail := fmt.Sprintf("All-time active hours (%s, 1h assumed if end unknown)", tzLabel)
 	if stats.TotalRuns > 0 && !stats.EarliestRun.IsZero() && !stats.LatestRun.IsZero() {
 		startMonth := stats.EarliestRun.Format("Jan 2006")
 		endMonth := stats.LatestRun.Format("Jan 2006")
@@ -316,13 +374,16 @@ func RenderContractActivityGraph(ds *ContractActivityDataset, playStyle int, isC
 		if startMonth != endMonth {
 			span = startMonth + " – " + endMonth
 		}
-		subText = fmt.Sprintf(
-			"%s · Active hours by day & hour (%s, 1h assumed if boost end unknown)",
-			span,
-			tzLabel,
-		)
+		subDetail = fmt.Sprintf("%s · Active hours (%s, 1h assumed if end unknown)", span, tzLabel)
 	}
-	drawFaceText(img, f.subTitle, subText, headerRect.Min.X+32, headerRect.Min.Y+70, graphTextMuted)
+	scopeX := headerRect.Min.X + 32
+	scopeCol := graphTextSecondary
+	if ds.ServerScoped {
+		scopeCol = pal.Accent
+	}
+	drawFaceText(img, f.bold13, scopeLabel, scopeX, headerRect.Min.Y+70, scopeCol)
+	scopeW := measureFaceText(f.bold13, scopeLabel)
+	drawFaceText(img, f.subTitle, " · "+subDetail, scopeX+scopeW, headerRect.Min.Y+70, graphTextMuted)
 
 	// KPI Chips on right side of Header Card
 	peakDay, peakHour, _ := stats.PeakSlot()
@@ -764,19 +825,32 @@ func RenderContractActivityComparisonGraph(ds *ContractActivityDataset) ([]byte,
 	// Top title bar
 	headerRect := image.Rect(outerPad, outerPad, imgW-outerPad, outerPad+72)
 	drawRoundedBox(img, headerRect, 12, graphCardBg, graphCardBorder)
-	drawRuneStringBoldAt(img, f.title, f.titleFB, "Contract Activity — Playstyles Comparison", headerRect.Min.X+22, headerRect.Min.Y+36, graphTextBright)
+	compTitle := "Contract Activity — Playstyles Comparison"
+	scopeFallback := "All Servers"
+	if ds.ServerScoped {
+		compTitle = "Server Activity — Playstyles Comparison"
+		scopeFallback = "This Server"
+	}
+	scopeLabel := sanitizeGoFontLabel(ds.ScopeLabel, scopeFallback, 34)
+	drawRuneStringBoldAt(img, f.title, f.titleFB, compTitle, headerRect.Min.X+22, headerRect.Min.Y+36, graphTextBright)
 
 	tzLabel := ds.Timezone
 	if tzLabel == "" {
 		tzLabel = "PT"
 	}
+	scopeCol := graphTextSecondary
+	if ds.ServerScoped {
+		scopeCol = graphDropGold
+	}
+	drawFaceText(img, f.bold13, scopeLabel, headerRect.Min.X+22, headerRect.Min.Y+58, scopeCol)
+	scopeW := measureFaceText(f.bold13, scopeLabel)
 	sub := fmt.Sprintf(
-		"All-time 7-day × 24-hour boosting activity (%s) across %d total runs (%.1f active bot hours)",
+		" · All-time 7-day × 24-hour boosting activity (%s) across %d total runs (%.1f active bot hours)",
 		tzLabel,
 		ds.Combined.TotalRuns,
 		ds.Combined.TotalActiveHours,
 	)
-	drawFaceText(img, f.subTitle, sub, headerRect.Min.X+22, headerRect.Min.Y+58, graphTextMuted)
+	drawFaceText(img, f.subTitle, sub, headerRect.Min.X+22+scopeW, headerRect.Min.Y+58, graphTextMuted)
 
 	panelW := (imgW - outerPad*2 - gap) / 2
 	panelH := (imgH - headerRect.Max.Y - outerPad - gap*2) / 2
