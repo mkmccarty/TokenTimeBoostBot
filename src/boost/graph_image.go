@@ -359,15 +359,22 @@ func RenderContractActivityGraph(ds *ContractActivityDataset, playStyle int, isC
 	}
 	scopeLabel := sanitizeGoFontLabel(ds.ScopeLabel, scopeFallback, 28)
 
-	titleText := fmt.Sprintf("%s — %s", headingPrefix, pal.Name)
+	windowPrefix := "All-time"
+	titleWindowSuffix := ""
+	if strings.TrimSpace(ds.WindowLabel) != "" {
+		windowPrefix = strings.TrimSpace(ds.WindowLabel)
+		titleWindowSuffix = " (" + windowPrefix + ")"
+	}
+
+	titleText := fmt.Sprintf("%s — %s%s", headingPrefix, pal.Name, titleWindowSuffix)
 	drawRuneStringBoldAt(img, f.title, f.titleFB, titleText, headerRect.Min.X+32, headerRect.Min.Y+42, graphTextBright)
 
 	tzLabel := ds.Timezone
 	if tzLabel == "" {
 		tzLabel = "PT"
 	}
-	subDetail := fmt.Sprintf("All-time active hours (%s, 1h assumed if end unknown)", tzLabel)
-	if stats.TotalRuns > 0 && !stats.EarliestRun.IsZero() && !stats.LatestRun.IsZero() {
+	subDetail := fmt.Sprintf("%s active hours (%s, 1h assumed if end unknown)", windowPrefix, tzLabel)
+	if ds.WindowLabel == "" && stats.TotalRuns > 0 && !stats.EarliestRun.IsZero() && !stats.LatestRun.IsZero() {
 		startMonth := stats.EarliestRun.Format("Jan 2006")
 		endMonth := stats.LatestRun.Format("Jan 2006")
 		span := startMonth
@@ -831,6 +838,11 @@ func RenderContractActivityComparisonGraph(ds *ContractActivityDataset) ([]byte,
 		compTitle = "Server Activity — Playstyles Comparison"
 		scopeFallback = "This Server"
 	}
+	windowPrefix := "All-time"
+	if strings.TrimSpace(ds.WindowLabel) != "" {
+		windowPrefix = strings.TrimSpace(ds.WindowLabel)
+		compTitle += " (" + windowPrefix + ")"
+	}
 	scopeLabel := sanitizeGoFontLabel(ds.ScopeLabel, scopeFallback, 34)
 	drawRuneStringBoldAt(img, f.title, f.titleFB, compTitle, headerRect.Min.X+22, headerRect.Min.Y+36, graphTextBright)
 
@@ -845,7 +857,8 @@ func RenderContractActivityComparisonGraph(ds *ContractActivityDataset) ([]byte,
 	drawFaceText(img, f.bold13, scopeLabel, headerRect.Min.X+22, headerRect.Min.Y+58, scopeCol)
 	scopeW := measureFaceText(f.bold13, scopeLabel)
 	sub := fmt.Sprintf(
-		" · All-time 7-day × 24-hour boosting activity (%s) across %d total runs (%.1f active bot hours)",
+		" · %s 7-day × 24-hour boosting activity (%s) across %d total runs (%.1f active bot hours)",
+		windowPrefix,
 		tzLabel,
 		ds.Combined.TotalRuns,
 		ds.Combined.TotalActiveHours,
