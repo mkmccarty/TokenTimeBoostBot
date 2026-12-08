@@ -67,6 +67,10 @@ func GetSlashVirtueCommand(cmd string) *dc.Command {
 			Name:        "compact",
 			Description: "Compact display (sticky)",
 		},
+		dc.BoolOption{
+			Name:        "exact-eggs",
+			Description: "Send an additional private reply with exact delivered egg counts",
+		},
 		dc.StringOption{
 			Name:         "alt",
 			Description:  "Select an alternate account to evaluate",
@@ -234,6 +238,7 @@ The /virtue command evaluates your Eggs of Virtue home farm and shows shift plan
 - simulate-shift (Curiosity/Integrity/Humility/Resilience/Kindness): Simulate a 0-pop shift for the selected egg.
 - simulate-shift-target-te (1-98): Optional target Truth Eggs used with simulate-shift.
 - compact (boolean): Toggle compact output mode. This is sticky and remembered for future runs.
+- exact-eggs (boolean): Send an additional ephemeral reply with exact delivered egg counts (not sticky).
 - reset (boolean): Clear your stored Egg Inc ID so you can set it again.
 
 ## Notes

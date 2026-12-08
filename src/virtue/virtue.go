@@ -54,6 +54,7 @@ func ExecuteVirtueTarget(e dc.InteractionEvent, options dc.OptionValues, eggIncI
 			compact, _ = strconv.ParseBool(savedCompact)
 		}
 	}
+	exactEggs, _ := options.Bool("exact-eggs")
 
 	// Quick reply to buy us some time
 	ephemeral := e.ChannelID() == "571836573243539476" // ACO- #bot-commands
@@ -131,6 +132,116 @@ func ExecuteVirtueTarget(e dc.InteractionEvent, options dc.OptionValues, eggIncI
 			ActAsText:    actAsText,
 			ExpiresAt:    time.Now().Add(10 * time.Minute).Unix(),
 		})
+	}
+
+	if exactEggs {
+		if exactComponents := buildExactVirtueEggsComponents(backup); len(exactComponents) > 0 {
+			_ = e.Followup(dc.Message{
+				Ephemeral:  true,
+				Components: exactComponents,
+			})
+		}
+	}
+}
+
+func formatExactEggCount(val float64) string {
+	if math.IsNaN(val) || math.IsInf(val, 0) || val <= 0 {
+		return "0"
+	}
+	raw := strconv.FormatFloat(math.Floor(val), 'f', 0, 64)
+	n := len(raw)
+	if n <= 3 {
+		return raw
+	}
+	var b strings.Builder
+	b.Grow(n + (n-1)/3)
+	firstGroup := n % 3
+	if firstGroup == 0 {
+		firstGroup = 3
+	}
+	b.WriteString(raw[:firstGroup])
+	for idx := firstGroup; idx < n; idx += 3 {
+		b.WriteByte(',')
+		b.WriteString(raw[idx : idx+3])
+	}
+	return b.String()
+}
+
+func buildExactVirtueEggsComponents(backup *ei.Backup) []dc.LayoutComponent {
+	if backup == nil || backup.GetVirtue() == nil {
+		return nil
+	}
+	virtue := backup.GetVirtue()
+	deliveredSlice := virtue.GetEggsDelivered()
+	earnedSlice := virtue.GetEovEarned()
+	virtueEggs := []string{"CURIOSITY", "INTEGRITY", "HUMILITY", "RESILIENCE", "KINDNESS"}
+	if len(deliveredSlice) < len(virtueEggs) || len(earnedSlice) < len(virtueEggs) {
+		return nil
+	}
+
+	activeEggType := ei.Egg(-1)
+	if len(backup.GetFarms()) > 0 && backup.GetFarms()[0] != nil && backup.GetFarms()[0].GetFarmType() == ei.FarmType_HOME {
+		activeEggType = backup.GetFarms()[0].GetEggType()
+	}
+
+	exactStrs := make([]string, len(virtueEggs))
+	maxExactLen := 1
+	for i := range virtueEggs {
+		exactStrs[i] = formatExactEggCount(deliveredSlice[i])
+		if len(exactStrs[i]) > maxExactLen {
+			maxExactLen = len(exactStrs[i])
+		}
+	}
+
+	displayName := ei.NormalizePlayerNameForDisplay(backup.GetUserName())
+	var sb strings.Builder
+	if displayName != "" {
+		fmt.Fprintf(&sb, "### Exact Delivered Eggs — %s\n", displayName)
+	} else {
+		sb.WriteString("### Exact Delivered Eggs\n")
+	}
+
+	truthEmote := ei.GetBotEmojiMarkdown("egg_truth")
+	for i, egg := range virtueEggs {
+		eov := earnedSlice[i]
+		delivered := deliveredSlice[i]
+		eovEarned := ei.CountTruthEggTiersPassed(delivered)
+		eovPending := ei.PendingTruthEggs(delivered, eov)
+		nextTier := ei.NextTruthEggThreshold(delivered, eov)
+
+		eggEmote := ei.GetBotEmojiMarkdown("egg_" + strings.ToLower(egg))
+		claimedDisplay := uint32(0)
+		if eovEarned > eovPending {
+			claimedDisplay = eovEarned - eovPending
+		}
+
+		nextSuffix := ""
+		if math.IsInf(nextTier, 1) {
+			nextSuffix = fmt.Sprintf("%sMax", truthEmote)
+		} else {
+			nextShort := ei.FormatEIValue(nextTier, map[string]any{"decimals": 4, "trim": true, "max_length": 5})
+			rem := max(nextTier-delivered, 0)
+			remShort := ei.FormatEIValue(rem, map[string]any{"decimals": 4, "trim": true})
+			nextSuffix = fmt.Sprintf("%s%s (%s left)", truthEmote, nextShort, remShort)
+		}
+
+		line := fmt.Sprintf("%s`%3s %5s 🥚 %*s `%s",
+			bottools.AlignString(eggEmote, 1, bottools.StringAlignCenter),
+			bottools.AlignString(fmt.Sprintf("%d", claimedDisplay), 3, bottools.StringAlignRight),
+			bottools.AlignString(fmt.Sprintf("(%d)", eovPending), 5, bottools.StringAlignLeft),
+			maxExactLen,
+			exactStrs[i],
+			nextSuffix,
+		)
+		if activeEggType == ei.Egg(int(ei.Egg_CURIOSITY)+i) {
+			fmt.Fprintf(&sb, "**%s**\n", line)
+		} else {
+			fmt.Fprintf(&sb, "%s\n", line)
+		}
+	}
+
+	return []dc.LayoutComponent{
+		dc.TextDisplay{Content: strings.TrimRight(sb.String(), "\n")},
 	}
 }
 
