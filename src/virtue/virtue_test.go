@@ -22,8 +22,8 @@ func TestGetSlashVirtueCommand(t *testing.T) {
 	if cmd.Name != "virtue" {
 		t.Errorf("cmd.Name = %q; want virtue", cmd.Name)
 	}
-	if len(cmd.Options) != 6 {
-		t.Fatalf("expected 6 options, got %d", len(cmd.Options))
+	if len(cmd.Options) != 7 {
+		t.Fatalf("expected 7 options, got %d", len(cmd.Options))
 	}
 
 	expectedOptions := map[string]string{
@@ -32,6 +32,7 @@ func TestGetSlashVirtueCommand(t *testing.T) {
 		"help":                     "bool",
 		"reset":                    "bool",
 		"compact":                  "bool",
+		"exact-eggs":               "bool",
 		"alt":                      "string",
 	}
 
@@ -677,5 +678,47 @@ func TestPrintVirtue_SyncWarning(t *testing.T) {
 	footerNonVirtueStale := compsNonVirtueStale[len(compsNonVirtueStale)-1].(dc.TextDisplay).Content
 	if !strings.Contains(footerNonVirtueStale, "⚠️ Backup Sync:<t:") || !strings.Contains(footerNonVirtueStale, "> ⚠️") {
 		t.Errorf("expected '⚠️ Backup Sync:<t:...> ⚠️' in footer for stale backup sync, got: %s", footerNonVirtueStale)
+	}
+}
+
+func TestFormatExactEggCountAndExactVirtueComponents(t *testing.T) {
+	cases := []struct {
+		in   float64
+		want string
+	}{
+		{0, "0"},
+		{-5, "0"},
+		{999, "999"},
+		{1000, "1,000"},
+		{50000000, "50,000,000"},
+		{1861466584249923072, "1,861,466,584,249,923,072"},
+	}
+	for _, tc := range cases {
+		if got := formatExactEggCount(tc.in); got != tc.want {
+			t.Errorf("formatExactEggCount(%v) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	maker := ei.NewBackupMaker("EI1234567890123456", "TestUser")
+	backup := maker.GetBackup()
+	comps := buildExactVirtueEggsComponents(backup)
+	if len(comps) != 1 {
+		t.Fatalf("expected 1 TextDisplay component, got %d", len(comps))
+	}
+	td, ok := comps[0].(dc.TextDisplay)
+	if !ok {
+		t.Fatalf("expected dc.TextDisplay, got %T", comps[0])
+	}
+	if !strings.Contains(td.Content, "Exact Delivered Eggs") {
+		t.Errorf("expected header in exact eggs output, got: %s", td.Content)
+	}
+	for _, d := range backup.GetVirtue().GetEggsDelivered() {
+		wantExact := formatExactEggCount(d)
+		if !strings.Contains(td.Content, wantExact) {
+			t.Errorf("expected exact egg count %q in output:\n%s", wantExact, td.Content)
+		}
+	}
+	if !strings.Contains(td.Content, "left)") {
+		t.Errorf("expected remaining eggs suffix in output:\n%s", td.Content)
 	}
 }
