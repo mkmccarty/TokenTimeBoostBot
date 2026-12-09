@@ -1656,31 +1656,39 @@ func buildBoostHelperButtons(sess *boostHelperSession, disableTokens bool) dc.Ac
 	if sess != nil && (sess.currentTokens > 0 || sess.tokensOverrideSet) {
 		curTokens = sess.currentTokens
 	}
-	return dc.ActionRow{
-		Components: []dc.InteractiveComponent{
-			dc.Button{
-				Label:    "Refresh",
-				Style:    dc.ButtonSecondary,
-				CustomID: boostHelperActionCustomID("refresh", sess),
-				Emoji:    &dc.Emoji{Name: "🔄"},
-			},
-			dc.Button{
-				Label:    "-1 Token",
-				Style:    dc.ButtonSecondary,
-				CustomID: boostHelperActionCustomID("tok_sub", sess),
-				Disabled: disableTokens || curTokens <= 0,
-			},
-			dc.Button{
-				Label:    "+1 Token",
-				Style:    dc.ButtonSecondary,
-				CustomID: boostHelperActionCustomID("tok_add", sess),
-				Disabled: disableTokens || curTokens >= 12,
-			},
-			dc.Button{
-				Label:    "Close",
-				Style:    dc.ButtonDanger,
-				CustomID: boostHelperActionCustomID("close", sess),
-			},
+	buttons := []dc.InteractiveComponent{
+		dc.Button{
+			Label:    "Refresh",
+			Style:    dc.ButtonSecondary,
+			CustomID: boostHelperActionCustomID("refresh", sess),
+			Emoji:    &dc.Emoji{Name: "🔄"},
 		},
+		dc.Button{
+			Label:    "-1 Token",
+			Style:    dc.ButtonSecondary,
+			CustomID: boostHelperActionCustomID("tok_sub", sess),
+			Disabled: disableTokens || curTokens <= 0,
+		},
+		dc.Button{
+			Label:    "+1 Token",
+			Style:    dc.ButtonSecondary,
+			CustomID: boostHelperActionCustomID("tok_add", sess),
+			Disabled: disableTokens || curTokens >= 12,
+		},
+	}
+	if sess != nil && sess.contractID != "" && sess.coopID != "" {
+		buttons = append(buttons, dc.Button{
+			Label:    "Contract Watch",
+			Style:    dc.ButtonSecondary,
+			CustomID: fmt.Sprintf("watch-ccomp-toggle#%s#%s", sess.contractID, sess.coopID),
+		})
+	}
+	buttons = append(buttons, dc.Button{
+		Label:    "Close",
+		Style:    dc.ButtonDanger,
+		CustomID: boostHelperActionCustomID("close", sess),
+	})
+	return dc.ActionRow{
+		Components: buttons,
 	}
 }
