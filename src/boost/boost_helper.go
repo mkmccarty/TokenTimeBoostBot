@@ -933,7 +933,13 @@ func renderBoostHelperFromStatus(sess *boostHelperSession, coopStatus *ei.Contra
 			components = append(components, selectRow)
 		}
 	}
-	components = append(components, buildBoostHelperButtons(sess, targetPopFull || sched.BoostsVerified || allBoosted))
+	disableTokens := targetPopFull || sched.BoostsVerified || allBoosted
+	if !disableTokens {
+		components = append(components, dc.TextDisplay{
+			Content: "-# Use **-1 Token** / **+1 Token** to preview the boost schedule with a different token count (0–12).",
+		})
+	}
+	components = append(components, buildBoostHelperButtons(sess, disableTokens))
 	return components
 }
 
