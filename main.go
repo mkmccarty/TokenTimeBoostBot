@@ -145,6 +145,7 @@ const slashWatch string = "watch"
 const slashActAs string = "act-as"
 const slashStatus string = "status"
 const slashGraph string = "graph"
+const slashBoostHelper string = "boost-helper"
 
 // const slashSignup string = "signup"
 var bot = dc.NewBot()
@@ -344,6 +345,7 @@ var (
 		"fd_signupLeave":          func(e *dc.ComponentEvent) { boost.HandleSignupLeave(botClient(), e) },
 		"csestimate":              boost.HandleCsEstimateButtons,
 		"lobby":                   func(e *dc.ComponentEvent) { boost.HandleLobbyButtons(botClient(), e) },
+		"boost_helper":            boost.HandleBoostHelperButtons,
 		"coop_status":             boost.HandleCoopStatusPermissionButton,
 		"leaderboard_perm":        boost.HandleLeaderboardPermissionButton,
 		"timer_btn":               func(e *dc.ComponentEvent) { dashboard.HandleTimerInteraction(botClient(), e) },
@@ -591,6 +593,12 @@ func setupCommands() {
 			Category:     CmdCategoryGlobal,
 			Handler:      func(e *dc.CommandEvent) { boost.HandleGraphCommand(botClient(), e) },
 			Autocomplete: boost.HandleGraphAutoComplete,
+		},
+		{
+			AppCmd:       boost.GetSlashBoostHelperCommand(slashBoostHelper),
+			Category:     CmdCategoryGlobal,
+			Handler:      boost.HandleBoostHelperCommand,
+			Autocomplete: boost.HandleBoostHelperAutoComplete,
 		},
 
 		{

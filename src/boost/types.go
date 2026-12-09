@@ -244,6 +244,7 @@ type Booster struct {
 	BoostVerifyRetries     int                  `json:"-"`                              // Count of verification retries for unverified boosts
 	VerifiedBoostMulti     float64              `json:"verified_boost_multi,omitempty"` // Active boost multiplier verified from coop_status
 	VerifiedBoostIcons     string               `json:"verified_boost_icons,omitempty"` // Active boost icons verified from coop_status
+	VerifiedBoostOverride  bool                 `json:"-"`                              // Force using VerifiedBoostMulti even for non-standard paid boost combinations
 	VerifiedPopulation     float64              `json:"verified_population,omitempty"`  // Farm population verified from coop_status
 	VerifiedAt             time.Time            `json:"verified_at,omitempty"`          // Timestamp when boost/population were verified
 	PreviousScore          float64              `json:"previous_score,omitempty"`       // CXP score from previous time player ran contract

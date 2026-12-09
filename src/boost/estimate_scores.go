@@ -225,62 +225,7 @@ func runCsEstimate(e *dc.CommandEvent, p csEstimateParams) {
 		return
 	}
 
-	// Build projected rows
-	durationDays := max(1, int(math.Ceil(float64(contractScore.contractLengthSeconds)/86400.0)))
-
-	// Teamwork from CRs and depricated Tval
-	CR := calculateChickenRunTeamwork(
-		contractScore.cxpversion,
-		contractScore.coopSize,
-		durationDays,
-		contractScore.crRequirement,
-	)
-	T := 0.0
-
-	fairContribution := 0.0
-	if contractScore.coopSize > 0 {
-		fairContribution = contractScore.targetGoal / float64(contractScore.coopSize)
-	}
-
-	rows := make([]srRow, 0, len(contractScore.playerParamters))
-
-	for _, player := range contractScore.playerParamters {
-		contrRatio := 0.0
-		if fairContribution > 0 {
-			contrRatio = player.contribution / fairContribution
-		}
-
-		cxp, teamworkScore := calculateSRScores(
-			contractScore.cxpversion,
-			contractScore.grade,
-			contractScore.coopSize,
-			contractScore.contractLengthSeconds,
-			contractScore.targetGoal,
-			contractScore.activeContractDurSeconds,
-			CR,
-			T,
-			player.contribution,
-			player.buff,
-		)
-
-		btv := int(player.buff * contractScore.activeContractDurSeconds)
-
-		rows = append(rows, srRow{
-			name:       player.name,
-			cxp:        cxp,
-			contrRatio: contrRatio,
-			teamwork:   teamworkScore,
-			btv:        btv,
-			diffStr:    "-",
-			diffVal:    0,
-			diffOK:     false,
-		})
-	}
-
-	// Sort rows by CXP desc
-	sort.Slice(rows, func(i, j int) bool {
-		return rows[i].cxp > rows[j].cxp
-	})
+	rows := buildProjectedScoreRows(contractScore)
 
 	// Phase 1: Render table without making archive fetches, send initial response with just estimates
 	title := "## Projected Scores"
@@ -582,6 +527,63 @@ func getCompletionPingMessage(contract *Contract, userID string) string {
 		roleMention,
 		requesterMention,
 	)
+}
+
+// buildProjectedScoreRows calculates and sorts the projected Contract Score rows for a ContractScore.
+func buildProjectedScoreRows(contractScore ContractScore) []srRow {
+	durationDays := max(1, int(math.Ceil(float64(contractScore.contractLengthSeconds)/86400.0)))
+
+	CR := calculateChickenRunTeamwork(
+		contractScore.cxpversion,
+		contractScore.coopSize,
+		durationDays,
+		contractScore.crRequirement,
+	)
+	T := 0.0
+
+	fairContribution := 0.0
+	if contractScore.coopSize > 0 {
+		fairContribution = contractScore.targetGoal / float64(contractScore.coopSize)
+	}
+
+	rows := make([]srRow, 0, len(contractScore.playerParamters))
+	for _, player := range contractScore.playerParamters {
+		contrRatio := 0.0
+		if fairContribution > 0 {
+			contrRatio = player.contribution / fairContribution
+		}
+
+		cxp, teamworkScore := calculateSRScores(
+			contractScore.cxpversion,
+			contractScore.grade,
+			contractScore.coopSize,
+			contractScore.contractLengthSeconds,
+			contractScore.targetGoal,
+			contractScore.activeContractDurSeconds,
+			CR,
+			T,
+			player.contribution,
+			player.buff,
+		)
+
+		btv := int(player.buff * contractScore.activeContractDurSeconds)
+
+		rows = append(rows, srRow{
+			name:       player.name,
+			cxp:        cxp,
+			contrRatio: contrRatio,
+			teamwork:   teamworkScore,
+			btv:        btv,
+			diffStr:    "-",
+			diffVal:    0,
+			diffOK:     false,
+		})
+	}
+
+	sort.Slice(rows, func(i, j int) bool {
+		return rows[i].cxp > rows[j].cxp
+	})
+	return rows
 }
 
 // calculateSRScores calculates contract score and returns player values

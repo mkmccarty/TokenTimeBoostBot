@@ -724,7 +724,7 @@ func calculateBoostSchedule(contract *Contract, booster *Booster, now time.Time)
 	expectedBoostMulti := calcBoostMulti(float64(clampedTokens))
 	boostMulti := expectedBoostMulti
 	boostsVerified := false
-	if booster != nil && booster.VerifiedBoostMulti >= expectedBoostMulti*0.9 {
+	if booster != nil && booster.VerifiedBoostMulti > 0 && (booster.VerifiedBoostOverride || booster.VerifiedBoostMulti >= expectedBoostMulti*0.9) {
 		boostMulti = booster.VerifiedBoostMulti
 		boostsVerified = true
 	}
@@ -786,7 +786,11 @@ func calculateBoostSchedule(contract *Contract, booster *Booster, now time.Time)
 			// Snapshot was taken before boosts were active (pre-boost habs from prior coop_status query).
 			boostStart := booster.EndTime
 			if boostStart.IsZero() {
-				boostStart = booster.VerifiedAt
+				if booster.BoostState == BoostStateBoosted {
+					boostStart = booster.VerifiedAt
+				} else {
+					boostStart = now
+				}
 			}
 			if boostStart.IsZero() {
 				boostStart = now
@@ -891,6 +895,12 @@ func formatAPIDuration(d time.Duration) string {
 
 // formatBoostSchedule builds the ephemeral boost schedule message shown when a booster presses 🚀.
 func formatBoostSchedule(contract *Contract, booster *Booster, sched BoostSchedule) string {
+	return formatBoostScheduleWithOptions(contract, booster, sched, true)
+}
+
+// formatBoostScheduleWithOptions builds the boost schedule message, optionally omitting the
+// **Schedule:** section (CR target and offline-to-max timing).
+func formatBoostScheduleWithOptions(contract *Contract, booster *Booster, sched BoostSchedule, includeSchedule bool) string {
 	tokenIcon := boostEmojiMarkdown("token")
 	if contract != nil && contract.TokenStr != "" {
 		tokenIcon = contract.TokenStr
@@ -951,16 +961,20 @@ func formatBoostSchedule(contract *Contract, booster *Booster, sched BoostSchedu
 		deliverySetLabel, sched.DeliveryArtifacts, tachStoneIcon, sched.TachyonStones, quantStoneIcon, sched.QuantumStones)
 	fmt.Fprintf(&sb, "%s **Delivery:** `%s` (**LR:** `%s` | **SR:** `%s`)\n",
 		projectedRatesLabel, formatStoneRatePerHour(sched.DeliveryRate), formatStoneRatePerHour(sched.LayRate), formatStoneRatePerHour(sched.ShipRate))
-	sb.WriteString("\n**Schedule:**\n")
-	if sched.CRDuration > 0 {
-		fmt.Fprintf(&sb, "• **Reach CR Population (`%s`):** `%s` — Request CR %s at <t:%d:T>\n",
-			crPopStr, crDurStr, crIcon, sched.EstRequestChickenRuns.Unix())
+	if includeSchedule {
+		sb.WriteString("\n**Schedule:**\n")
+		if sched.CRDuration > 0 {
+			fmt.Fprintf(&sb, "• **Reach CR Population (`%s`):** `%s` — Request CR %s at <t:%d:T>\n",
+				crPopStr, crDurStr, crIcon, sched.EstRequestChickenRuns.Unix())
+		} else {
+			fmt.Fprintf(&sb, "• **Reach CR Population (`%s`):** Ready now! — Request CR %s immediately\n",
+				crPopStr, crIcon)
+		}
+		fmt.Fprintf(&sb, "• **Offline to Max Shipping (`%s`):** `%s` (go offline for at least 1m after requesting CRs to receive runs & offline chickens)",
+			maxPopStr, postCRDurStr)
 	} else {
-		fmt.Fprintf(&sb, "• **Reach CR Population (`%s`):** Ready now! — Request CR %s immediately\n",
-			crPopStr, crIcon)
+		sb.WriteString("✅ **Population full** — no remaining boost schedule.")
 	}
-	fmt.Fprintf(&sb, "• **Offline to Max Shipping (`%s`):** `%s` (go offline for at least 1m after requesting CRs to receive runs & offline chickens)",
-		maxPopStr, postCRDurStr)
 
 	if sched.IHRArtifactsMissing {
 		if sched.KnownPlayerIHR {

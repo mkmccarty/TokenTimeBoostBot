@@ -1092,7 +1092,7 @@ func TestSundayDubcapAdvisorWiggleRoom(t *testing.T) {
 	}
 
 	// Test Case C: Rocket already returned in past (e.g. 2 months ago)
-	pastReturn := time.Now().Add(-60 * 24 * time.Hour)
+	pastReturn := fixedTime.Add(-60 * 24 * time.Hour)
 	pastStartSec := float64(pastReturn.Unix()) - durSec
 	activeLanded := []*ei.MissionInfo{
 		{
