@@ -23,6 +23,7 @@ var optionsHandlersRead = map[string][]string{
 	"GetSlashHelpCommand":           {"attributions"},
 	"GetSlashCsEstimates":           {"contract-id", "coop-id", "sr-mode", "as-image", "private-reply"},
 	"GetSlashGraphCommand":          {"name"},
+	"GetSlashBoostHelperCommand":    {"contract-id", "coop-id"},
 }
 
 // declaresOption reports whether a command declares an option by this name,

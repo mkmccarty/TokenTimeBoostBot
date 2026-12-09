@@ -16,6 +16,7 @@ var commandDefinitions = map[string]func(string) *dc.Command{
 	"GetSlashAdminContractsListCommand":  GetSlashAdminContractsListCommand,
 	"GetSlashAvailabilityCommand":        GetSlashAvailabilityCommand,
 	"GetSlashBoostCommand":               GetSlashBoostCommand,
+	"GetSlashBoostHelperCommand":         GetSlashBoostHelperCommand,
 	"GetSlashBoostOrderHelpersCommand":   GetSlashBoostOrderHelpersCommand,
 	"GetSlashBoostOrderCommand":          GetSlashBoostOrderCommand,
 	"GetSlashBumpCommand":                GetSlashBumpCommand,

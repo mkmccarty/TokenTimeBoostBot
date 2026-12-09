@@ -277,11 +277,25 @@ func DownloadCoopStatusTeamwork(channelID string, contractID string, coopID stri
 		return err.Error(), nil, ContractScore{}
 	}
 
+	return computeCoopStatusTeamwork(channelID, contractID, coopID, eiContract, coopStatus, nowTime, dataTimestampStr, setContractEstimate)
+}
+
+func computeCoopStatusTeamwork(channelID string, contractID string, coopID string, eiContract ei.EggIncContract, coopStatus *ei.ContractCoopStatusResponse, nowTime time.Time, dataTimestampStr string, setContractEstimate bool) (string, map[string][]TeamworkOutputData, ContractScore) {
+	if coopStatus == nil {
+		return "No coop status returned.", nil, ContractScore{}
+	}
 	if coopStatus.GetResponseStatus() != ei.ContractCoopStatusResponse_NO_ERROR {
 		return ei.ContractCoopStatusResponse_ResponseStatus_name[int32(coopStatus.GetResponseStatus())], nil, ContractScore{}
 	}
 	if coopStatus.GetGrade() == ei.Contract_GRADE_UNSET {
 		return fmt.Sprintf("No grade found for contract %s/%s", contractID, coopID), nil, ContractScore{}
+	}
+	grade := int(coopStatus.GetGrade())
+	if grade < 0 || grade >= len(eiContract.Grade) || len(eiContract.Grade[grade].TargetAmount) == 0 {
+		return fmt.Sprintf("Invalid grade found for contract %s/%s", contractID, coopID), nil, ContractScore{}
+	}
+	if nowTime.IsZero() {
+		nowTime = time.Now()
 	}
 
 	type BuffTimeValue struct {
@@ -302,21 +316,7 @@ func DownloadCoopStatusTeamwork(channelID string, contractID string, coopID stri
 	var calcSecondsRemaining float64
 	var contractScores ContractScore
 
-	//prevServerTimestamp = int64(decodeCoopStatus.GetSecondsRemaining()) + BuffTimeValues[0].timeEquiped
-	// If the coop completed, the secondsSinceAllGoalsAchieved (towards the end) is present.
-	// If coop isn't complete, you have to back calculate from secondsRemaining,
-	// and estimate completion time based off rates
-
-	/*
-		Start time can be found via:
-		Date.now() + secondsRemaining - contract.gradeSpecs[(grade)].lengthSeconds
-		End time can be found via:
-		Date.now() - secondsSinceAllGoalsAchieved
-		Then use day.js to generate timespan and then create time string
-	*/
 	var builder strings.Builder
-
-	grade := int(coopStatus.GetGrade())
 
 	// Want estimated contribution ratio for entire contract
 	contribution := make([]float64, len(coopStatus.GetContributors()))
@@ -333,6 +333,15 @@ func DownloadCoopStatusTeamwork(channelID string, contractID string, coopID stri
 
 	totalRequired := eiContract.Grade[grade].TargetAmount[len(eiContract.Grade[grade].TargetAmount)-1]
 
+	displayContractID := coopStatus.GetContractIdentifier()
+	if displayContractID == "" {
+		displayContractID = contractID
+	}
+	displayCoopID := coopStatus.GetCoopIdentifier()
+	if displayCoopID == "" {
+		displayCoopID = coopID
+	}
+
 	prefix := ""
 	startTime := nowTime
 	secondsRemaining := coopStatus.GetSecondsRemaining()
@@ -344,15 +353,19 @@ func DownloadCoopStatusTeamwork(channelID string, contractID string, coopID stri
 		calcSecondsRemaining = -coopStatus.GetSecondsSinceAllGoalsAchieved()
 		endTime = endTime.Add(time.Duration(calcSecondsRemaining) * time.Second)
 		contractDurationSeconds = endTime.Sub(startTime).Seconds()
-		fmt.Fprintf(&builder, "Completed %s contract %s/[**%s**](%s)\n", ei.GetBotEmojiMarkdown("contract_grade_"+ei.GetContractGradeString(grade)), coopStatus.GetContractIdentifier(), coopStatus.GetCoopIdentifier(), fmt.Sprintf("%s/%s/%s", "https://eicoop-carpet.netlify.app", contractID, coopID))
+		fmt.Fprintf(&builder, "Completed %s contract %s/[**%s**](%s)\n", ei.GetBotEmojiMarkdown("contract_grade_"+ei.GetContractGradeString(grade)), displayContractID, displayCoopID, fmt.Sprintf("%s/%s/%s", "https://eicoop-carpet.netlify.app", contractID, coopID))
 	} else {
 		prefix = "Est. "
 		startTime = startTime.Add(time.Duration(secondsRemaining) * time.Second)
 		startTime = startTime.Add(-time.Duration(eiContract.Grade[grade].LengthInSeconds) * time.Second)
-		calcSecondsRemaining = (totalRequired - totalContributions) / contributionRatePerSecond
+		if contributionRatePerSecond > 0 {
+			calcSecondsRemaining = max(0, (totalRequired-totalContributions)/contributionRatePerSecond)
+		} else {
+			calcSecondsRemaining = max(0, secondsRemaining)
+		}
 		endTime = nowTime.Add(time.Duration(calcSecondsRemaining) * time.Second)
 		contractDurationSeconds = endTime.Sub(startTime).Seconds()
-		fmt.Fprintf(&builder, "In Progress %s %s/[**%s**](%s)\nOn target to complete %s\n", ei.GetBotEmojiMarkdown("contract_grade_"+ei.GetContractGradeString(grade)), coopStatus.GetContractIdentifier(), coopStatus.GetCoopIdentifier(), fmt.Sprintf("%s/%s/%s", "https://eicoop-carpet.netlify.app", contractID, coopID), bottools.WrapTimestamp(endTime.Unix(), bottools.TimestampRelativeTime))
+		fmt.Fprintf(&builder, "In Progress %s %s/[**%s**](%s)\nOn target to complete %s\n", ei.GetBotEmojiMarkdown("contract_grade_"+ei.GetContractGradeString(grade)), displayContractID, displayCoopID, fmt.Sprintf("%s/%s/%s", "https://eicoop-carpet.netlify.app", contractID, coopID), bottools.WrapTimestamp(endTime.Unix(), bottools.TimestampRelativeTime))
 		if setContractEstimate {
 			c := FindContractByIDs(channelID, contractID, coopID)
 			if c != nil {
@@ -365,7 +378,7 @@ func DownloadCoopStatusTeamwork(channelID string, contractID string, coopID stri
 		}
 	}
 
-	UpdateContractTime(coopStatus.GetContractIdentifier(), coopStatus.GetCoopIdentifier(), startTime, endTime, contractDurationSeconds)
+	UpdateContractTime(displayContractID, displayCoopID, startTime, endTime, contractDurationSeconds)
 
 	fmt.Fprintf(&builder, "Start Time: %s at %s\n", bottools.WrapTimestamp(startTime.Unix(), bottools.TimestampLongDate), bottools.WrapTimestamp(startTime.Unix(), bottools.TimestampLongTime))
 	fmt.Fprintf(&builder, "%sEnd Time: %s at %s\n", prefix, bottools.WrapTimestamp(endTime.Unix(), bottools.TimestampLongDate), bottools.WrapTimestamp(endTime.Unix(), bottools.TimestampLongTime))
