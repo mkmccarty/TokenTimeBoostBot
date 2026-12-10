@@ -243,8 +243,8 @@ func TestHandleBoostHelperCommand_VerifiedActiveBoostAndRefresh(t *testing.T) {
 	}
 
 	buttons := extractActionRowButtons(cmdEv.LastFollowup.Components)
-	if len(buttons) != 4 {
-		t.Fatalf("expected 4 buttons (Refresh, -1 Token, +1 Token, Close), got %d", len(buttons))
+	if len(buttons) != 5 {
+		t.Fatalf("expected 5 buttons (Refresh, -1 Token, +1 Token, Contract Watch, Close), got %d", len(buttons))
 	}
 	refreshBtn := buttons[0]
 	if refreshBtn.Label != "Refresh" {
@@ -342,8 +342,8 @@ func TestHandleBoostHelperCommand_PreBoostTokenAdjustmentAndNoFalseOfflineBoost(
 	}
 
 	buttons := extractActionRowButtons(cmdEv.LastFollowup.Components)
-	if len(buttons) != 4 {
-		t.Fatalf("expected 4 buttons, got %d", len(buttons))
+	if len(buttons) != 5 {
+		t.Fatalf("expected 5 buttons, got %d", len(buttons))
 	}
 	subBtn := buttons[1]
 	addBtn := buttons[2]
