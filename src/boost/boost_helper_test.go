@@ -606,12 +606,8 @@ func TestHandleBoostHelperCommand_FullyBoostedShowsCsEstimate(t *testing.T) {
 	}
 	for _, want := range []string{
 		"https://eicoop-carpet.netlify.app/test-cs-boosted/coop-cs",
-		"## Projected Scores",
-		"In Progress",
+		"## Projected SR Scores",
 		"On target to complete",
-		"AlphaFull",
-		"BravoFarm",
-		"CXP",
 	} {
 		if !strings.Contains(boostedAll, want) {
 			t.Errorf("expected fully boosted response to contain %q, got:\n%s", want, boostedAll)

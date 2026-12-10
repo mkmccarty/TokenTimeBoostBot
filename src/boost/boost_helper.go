@@ -81,12 +81,14 @@ func fetchBoostHelperCoopStatusDeduped(contractID, coopID, eeidOverride string, 
 	key := strings.ToLower(strings.TrimSpace(contractID)) + ":" + strings.ToLower(strings.TrimSpace(coopID))
 	now := time.Now()
 
-	boostHelperCoopDedupMu.Lock()
-	if entry, ok := boostHelperCoopDedupCache[key]; ok && now.Sub(entry.fetchedAt) < boostHelperCoopStatusDedupWindow {
+	if !bypassCache {
+		boostHelperCoopDedupMu.Lock()
+		if entry, ok := boostHelperCoopDedupCache[key]; ok && now.Sub(entry.fetchedAt) < boostHelperCoopStatusDedupWindow {
+			boostHelperCoopDedupMu.Unlock()
+			return entry.status, entry.err
+		}
 		boostHelperCoopDedupMu.Unlock()
-		return entry.status, entry.err
 	}
-	boostHelperCoopDedupMu.Unlock()
 
 	status, err := getBoostHelperCoopStatus(contractID, coopID, eeidOverride, bypassCache)
 
