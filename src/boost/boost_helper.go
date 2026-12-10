@@ -43,6 +43,7 @@ type boostHelperSession struct {
 	prevScores        map[string]float64
 	prevScoresLoaded  bool
 	fullyBoosted      bool
+	showCsEstimate    bool
 	expiresAt         time.Time
 }
 
@@ -52,6 +53,9 @@ var (
 
 	boostHelperCoopDedupMu    sync.Mutex
 	boostHelperCoopDedupCache = make(map[string]boostHelperCoopDedupEntry)
+
+	boostHelperHourlyPollersMu sync.Mutex
+	boostHelperHourlyPollers   = make(map[string]struct{})
 
 	getBoostHelperArchives = GetContractArchivesForNames
 
@@ -69,7 +73,11 @@ var (
 	}
 )
 
-const boostHelperCoopStatusDedupWindow = 5 * time.Second
+const (
+	boostHelperCoopStatusDedupWindow = 5 * time.Second
+	boostHelperHourlyPollInterval    = time.Hour
+	boostHelperHourlyPollMaxDuration = 72 * time.Hour
+)
 
 type boostHelperCoopDedupEntry struct {
 	status    *ei.ContractCoopStatusResponse
@@ -101,6 +109,60 @@ func fetchBoostHelperCoopStatusDeduped(contractID, coopID, eeidOverride string, 
 	boostHelperCoopDedupMu.Unlock()
 
 	return status, err
+}
+
+func ensureBoostHelperHourlyPoll(contractID, coopID, eeidOverride string) {
+	cID := strings.TrimSpace(contractID)
+	coID := strings.TrimSpace(coopID)
+	if cID == "" || coID == "" {
+		return
+	}
+	key := strings.ToLower(cID) + ":" + strings.ToLower(coID)
+
+	boostHelperHourlyPollersMu.Lock()
+	if _, exists := boostHelperHourlyPollers[key]; exists {
+		boostHelperHourlyPollersMu.Unlock()
+		return
+	}
+	boostHelperHourlyPollers[key] = struct{}{}
+	boostHelperHourlyPollersMu.Unlock()
+
+	go func() {
+		defer func() {
+			boostHelperHourlyPollersMu.Lock()
+			delete(boostHelperHourlyPollers, key)
+			boostHelperHourlyPollersMu.Unlock()
+		}()
+
+		ticker := time.NewTicker(boostHelperHourlyPollInterval)
+		defer ticker.Stop()
+		deadline := time.Now().Add(boostHelperHourlyPollMaxDuration)
+
+		for range ticker.C {
+			if time.Now().After(deadline) {
+				return
+			}
+			if findTrackedContractForBoostHelper("", cID, coID) != nil {
+				return
+			}
+			coopStatus, err := getBoostHelperCoopStatus(cID, coID, eeidOverride, true)
+			if err != nil || coopStatus == nil ||
+				coopStatus.GetResponseStatus() != ei.ContractCoopStatusResponse_NO_ERROR ||
+				len(coopStatus.GetContributors()) == 0 ||
+				coopStatus.GetSecondsRemaining() <= 0 {
+				return
+			}
+			eiContract, hasEIContract := ei.GetEggIncContract(cID)
+			if hasEIContract {
+				tmpSess := &boostHelperSession{contractID: cID, coopID: coID}
+				entries := buildBoostHelperContribEntries(tmpSess, coopStatus, nil)
+				if areAllCoopContributorsBoosted(eiContract, hasEIContract, nil, entries, coopStatus) &&
+					isCoopFullyBoosted(eiContract, nil, entries, coopStatus) {
+					return
+				}
+			}
+		}
+	}()
 }
 
 // GetSlashBoostHelperCommand returns the slash command definition for /boost-helper.
@@ -463,6 +525,31 @@ func HandleBoostHelperButtons(e *dc.ComponentEvent) {
 			Files:      files,
 		})
 
+	case "toggle_cs":
+		sess.mu.Lock()
+		sess.showCsEstimate = !sess.showCsEstimate
+		if sess.lastCoopStatus == nil {
+			_ = e.DeferUpdate()
+			components, files := fetchAndRenderBoostHelper(sess, false)
+			sess.mu.Unlock()
+			saveBoostHelperSession(sess)
+			_ = e.EditResponse(dc.Message{
+				Ephemeral:  ephemeral,
+				Components: components,
+				Files:      files,
+			})
+			return
+		}
+
+		components, files := renderBoostHelperFromStatus(sess, sess.lastCoopStatus)
+		sess.mu.Unlock()
+		saveBoostHelperSession(sess)
+		_ = e.Update(dc.Message{
+			Ephemeral:  ephemeral,
+			Components: components,
+			Files:      files,
+		})
+
 	case "farmer":
 		vals := e.Values()
 		if len(vals) == 0 {
@@ -548,7 +635,11 @@ func fetchAndRenderBoostHelper(sess *boostHelperSession, bypassCache bool) ([]dc
 	}
 	sess.lastCoopStatus = coopStatus
 
-	return renderBoostHelperFromStatus(sess, coopStatus)
+	components, files := renderBoostHelperFromStatus(sess, coopStatus)
+	if !sess.fullyBoosted && findTrackedContractForBoostHelper(sess.channelID, sess.contractID, sess.coopID) == nil {
+		ensureBoostHelperHourlyPoll(sess.contractID, sess.coopID, eeidOverride)
+	}
+	return components, files
 }
 
 type boostHelperContribEntry struct {
@@ -923,9 +1014,17 @@ func renderBoostHelperFromStatus(sess *boostHelperSession, coopStatus *ei.Contra
 	var secondaryFiles []dc.File
 	if fullyBoostedForCS {
 		secondaryComps, secondaryFiles, _ = buildBoostHelperCsEstimateText(sess, eiContract, tracked, coopStatus)
-	} else if !allBoosted {
-		if secText := buildRemainingCoopBoostEstimatesText(sess, eiContract, hasEIContract, tracked, virtualContract, entries, entryBoosters, entryHasPaidBoost, selectedIdx, coopStatus, now); secText != "" {
-			secondaryComps = []dc.LayoutComponent{dc.TextDisplay{Content: secText}}
+	} else {
+		if !allBoosted {
+			if secText := buildRemainingCoopBoostEstimatesText(sess, eiContract, hasEIContract, tracked, virtualContract, entries, entryBoosters, entryHasPaidBoost, selectedIdx, coopStatus, now); secText != "" {
+				secondaryComps = []dc.LayoutComponent{dc.TextDisplay{Content: secText}}
+			}
+		}
+		if sess.showCsEstimate && hasEIContract {
+			if csComps, csFiles, ok := buildBoostHelperCsEstimateText(sess, eiContract, tracked, coopStatus); ok {
+				secondaryComps = append(secondaryComps, csComps...)
+				secondaryFiles = append(secondaryFiles, csFiles...)
+			}
 		}
 	}
 
@@ -983,7 +1082,7 @@ func renderBoostHelperFromStatus(sess *boostHelperSession, coopStatus *ei.Contra
 			Content: "-# Use **-1 Token** / **+1 Token** to preview the boost schedule with a different token count (0–12).",
 		})
 	}
-	components = append(components, buildBoostHelperButtons(sess, disableTokens))
+	components = append(components, buildBoostHelperButtonRows(sess, disableTokens)...)
 	return components, secondaryFiles
 }
 
@@ -1711,7 +1810,7 @@ func buildBoostHelperFarmerSelectRow(sess *boostHelperSession, entries []boostHe
 	}, true
 }
 
-func buildBoostHelperButtons(sess *boostHelperSession, disableTokens bool) dc.ActionRow {
+func buildBoostHelperButtonRows(sess *boostHelperSession, disableTokens bool) []dc.LayoutComponent {
 	curTokens := boostHelperDefaultTokens
 	if sess != nil && (sess.currentTokens > 0 || sess.tokensOverrideSet) {
 		curTokens = sess.currentTokens
@@ -1723,18 +1822,33 @@ func buildBoostHelperButtons(sess *boostHelperSession, disableTokens bool) dc.Ac
 			CustomID: boostHelperActionCustomID("refresh", sess),
 			Emoji:    &dc.Emoji{Name: "🔄"},
 		},
-		dc.Button{
-			Label:    "-1 Token",
+	}
+	if !disableTokens {
+		buttons = append(buttons,
+			dc.Button{
+				Label:    "-1 Token",
+				Style:    dc.ButtonSecondary,
+				CustomID: boostHelperActionCustomID("tok_sub", sess),
+				Disabled: curTokens <= 0,
+			},
+			dc.Button{
+				Label:    "+1 Token",
+				Style:    dc.ButtonSecondary,
+				CustomID: boostHelperActionCustomID("tok_add", sess),
+				Disabled: curTokens >= 12,
+			},
+		)
+	}
+	if sess != nil && !sess.fullyBoosted {
+		csLabel := "CS Estimate"
+		if sess.showCsEstimate {
+			csLabel = "Hide CS Estimate"
+		}
+		buttons = append(buttons, dc.Button{
+			Label:    csLabel,
 			Style:    dc.ButtonSecondary,
-			CustomID: boostHelperActionCustomID("tok_sub", sess),
-			Disabled: disableTokens || curTokens <= 0,
-		},
-		dc.Button{
-			Label:    "+1 Token",
-			Style:    dc.ButtonSecondary,
-			CustomID: boostHelperActionCustomID("tok_add", sess),
-			Disabled: disableTokens || curTokens >= 12,
-		},
+			CustomID: boostHelperActionCustomID("toggle_cs", sess),
+		})
 	}
 	if sess != nil && sess.contractID != "" && sess.coopID != "" {
 		buttons = append(buttons, dc.Button{
@@ -1748,7 +1862,21 @@ func buildBoostHelperButtons(sess *boostHelperSession, disableTokens bool) dc.Ac
 		Style:    dc.ButtonDanger,
 		CustomID: boostHelperActionCustomID("close", sess),
 	})
-	return dc.ActionRow{
-		Components: buttons,
+	if len(buttons) <= 5 {
+		return []dc.LayoutComponent{dc.ActionRow{Components: buttons}}
 	}
+	return []dc.LayoutComponent{
+		dc.ActionRow{Components: buttons[:5]},
+		dc.ActionRow{Components: buttons[5:]},
+	}
+}
+
+func buildBoostHelperButtons(sess *boostHelperSession, disableTokens bool) dc.ActionRow {
+	rows := buildBoostHelperButtonRows(sess, disableTokens)
+	if len(rows) > 0 {
+		if ar, ok := rows[0].(dc.ActionRow); ok {
+			return ar
+		}
+	}
+	return dc.ActionRow{}
 }
