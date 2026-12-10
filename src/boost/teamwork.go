@@ -365,7 +365,7 @@ func computeCoopStatusTeamwork(channelID string, contractID string, coopID strin
 		}
 		endTime = nowTime.Add(time.Duration(calcSecondsRemaining) * time.Second)
 		contractDurationSeconds = endTime.Sub(startTime).Seconds()
-		fmt.Fprintf(&builder, "In Progress %s %s/[**%s**](%s)\nOn target to complete %s\n", ei.GetBotEmojiMarkdown("contract_grade_"+ei.GetContractGradeString(grade)), displayContractID, displayCoopID, fmt.Sprintf("%s/%s/%s", "https://eicoop-carpet.netlify.app", contractID, coopID), bottools.WrapTimestamp(endTime.Unix(), bottools.TimestampRelativeTime))
+		fmt.Fprintf(&builder, "On target to complete %s\n", bottools.WrapTimestamp(endTime.Unix(), bottools.TimestampRelativeTime))
 		if setContractEstimate {
 			c := FindContractByIDs(channelID, contractID, coopID)
 			if c != nil {

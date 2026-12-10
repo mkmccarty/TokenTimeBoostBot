@@ -1,6 +1,7 @@
 package boost
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
@@ -49,6 +50,9 @@ var (
 	boostHelperSessionsMu sync.Mutex
 	boostHelperSessions   = make(map[string]*boostHelperSession)
 
+	boostHelperCoopDedupMu    sync.Mutex
+	boostHelperCoopDedupCache = make(map[string]boostHelperCoopDedupEntry)
+
 	getBoostHelperArchives = GetContractArchivesForNames
 
 	getBoostHelperCoopStatus = func(contractID, coopID, eeidOverride string, bypassCache bool) (*ei.ContractCoopStatusResponse, error) {
@@ -64,6 +68,38 @@ var (
 		return coopStatus, err
 	}
 )
+
+const boostHelperCoopStatusDedupWindow = 5 * time.Second
+
+type boostHelperCoopDedupEntry struct {
+	status    *ei.ContractCoopStatusResponse
+	err       error
+	fetchedAt time.Time
+}
+
+func fetchBoostHelperCoopStatusDeduped(contractID, coopID, eeidOverride string, bypassCache bool) (*ei.ContractCoopStatusResponse, error) {
+	key := strings.ToLower(strings.TrimSpace(contractID)) + ":" + strings.ToLower(strings.TrimSpace(coopID))
+	now := time.Now()
+
+	boostHelperCoopDedupMu.Lock()
+	if entry, ok := boostHelperCoopDedupCache[key]; ok && now.Sub(entry.fetchedAt) < boostHelperCoopStatusDedupWindow {
+		boostHelperCoopDedupMu.Unlock()
+		return entry.status, entry.err
+	}
+	boostHelperCoopDedupMu.Unlock()
+
+	status, err := getBoostHelperCoopStatus(contractID, coopID, eeidOverride, bypassCache)
+
+	boostHelperCoopDedupMu.Lock()
+	boostHelperCoopDedupCache[key] = boostHelperCoopDedupEntry{
+		status:    status,
+		err:       err,
+		fetchedAt: time.Now(),
+	}
+	boostHelperCoopDedupMu.Unlock()
+
+	return status, err
+}
 
 // GetSlashBoostHelperCommand returns the slash command definition for /boost-helper.
 func GetSlashBoostHelperCommand(cmd string) *dc.Command {
@@ -279,13 +315,14 @@ func HandleBoostHelperCommand(e *dc.CommandEvent) {
 	}
 
 	sess.mu.Lock()
-	components := fetchAndRenderBoostHelper(sess, false)
+	components, files := fetchAndRenderBoostHelper(sess, false)
 	sess.mu.Unlock()
 	saveBoostHelperSession(sess)
 
 	msg, err := e.FollowupMessage(dc.Message{
 		Ephemeral:  true,
 		Components: components,
+		Files:      files,
 	})
 	if err != nil {
 		log.Printf("boost-helper followup error: %v", err)
@@ -296,11 +333,11 @@ func HandleBoostHelperCommand(e *dc.CommandEvent) {
 		return
 	}
 
-	maybeEnrichBoostHelperArchivesAsync(sess, func(updated []dc.LayoutComponent) {
+	maybeEnrichBoostHelperArchivesAsync(sess, func(updated []dc.LayoutComponent, updatedFiles []dc.File) {
 		if msg != nil && msg.ID != "" {
-			_ = e.EditFollowup(msg.ID, dc.Message{Components: updated})
+			_ = e.EditFollowup(msg.ID, dc.Message{Components: updated, Files: updatedFiles})
 		} else {
-			_ = e.EditResponse(dc.Message{Ephemeral: true, Components: updated})
+			_ = e.EditResponse(dc.Message{Ephemeral: true, Components: updated, Files: updatedFiles})
 		}
 	})
 }
@@ -369,22 +406,24 @@ func HandleBoostHelperButtons(e *dc.ComponentEvent) {
 	case "refresh":
 		_ = e.DeferUpdate()
 		sess.mu.Lock()
-		components := fetchAndRenderBoostHelper(sess, true)
+		components, files := fetchAndRenderBoostHelper(sess, true)
 		sess.mu.Unlock()
 		saveBoostHelperSession(sess)
 		if err := e.EditResponse(dc.Message{
 			Ephemeral:  ephemeral,
 			Components: components,
+			Files:      files,
 		}); err != nil {
 			log.Printf("boost-helper refresh edit error: %v", err)
 			_ = e.Followup(dc.Message{
 				Ephemeral:  true,
 				Components: components,
+				Files:      files,
 			})
 			return
 		}
-		maybeEnrichBoostHelperArchivesAsync(sess, func(updated []dc.LayoutComponent) {
-			_ = e.EditResponse(dc.Message{Ephemeral: ephemeral, Components: updated})
+		maybeEnrichBoostHelperArchivesAsync(sess, func(updated []dc.LayoutComponent, updatedFiles []dc.File) {
+			_ = e.EditResponse(dc.Message{Ephemeral: ephemeral, Components: updated, Files: updatedFiles})
 		})
 
 	case "tok_sub", "tok_add":
@@ -402,22 +441,24 @@ func HandleBoostHelperButtons(e *dc.ComponentEvent) {
 
 		if sess.lastCoopStatus == nil {
 			_ = e.DeferUpdate()
-			components := fetchAndRenderBoostHelper(sess, false)
+			components, files := fetchAndRenderBoostHelper(sess, false)
 			sess.mu.Unlock()
 			saveBoostHelperSession(sess)
 			_ = e.EditResponse(dc.Message{
 				Ephemeral:  ephemeral,
 				Components: components,
+				Files:      files,
 			})
 			return
 		}
 
-		components := renderBoostHelperFromStatus(sess, sess.lastCoopStatus)
+		components, files := renderBoostHelperFromStatus(sess, sess.lastCoopStatus)
 		sess.mu.Unlock()
 		saveBoostHelperSession(sess)
 		_ = e.Update(dc.Message{
 			Ephemeral:  ephemeral,
 			Components: components,
+			Files:      files,
 		})
 
 	case "farmer":
@@ -432,22 +473,24 @@ func HandleBoostHelperButtons(e *dc.ComponentEvent) {
 
 		if sess.lastCoopStatus == nil {
 			_ = e.DeferUpdate()
-			components := fetchAndRenderBoostHelper(sess, false)
+			components, files := fetchAndRenderBoostHelper(sess, false)
 			sess.mu.Unlock()
 			saveBoostHelperSession(sess)
 			_ = e.EditResponse(dc.Message{
 				Ephemeral:  ephemeral,
 				Components: components,
+				Files:      files,
 			})
 			return
 		}
 
-		components := renderBoostHelperFromStatus(sess, sess.lastCoopStatus)
+		components, files := renderBoostHelperFromStatus(sess, sess.lastCoopStatus)
 		sess.mu.Unlock()
 		saveBoostHelperSession(sess)
 		_ = e.Update(dc.Message{
 			Ephemeral:  ephemeral,
 			Components: components,
+			Files:      files,
 		})
 
 	default:
@@ -458,14 +501,14 @@ func HandleBoostHelperButtons(e *dc.ComponentEvent) {
 	}
 }
 
-func fetchAndRenderBoostHelper(sess *boostHelperSession, bypassCache bool) []dc.LayoutComponent {
+func fetchAndRenderBoostHelper(sess *boostHelperSession, bypassCache bool) ([]dc.LayoutComponent, []dc.File) {
 	eeidOverride := farmerstate.GetMiscSettingString(sess.userID, "encrypted_ei_id")
 	if eeidOverride == "" && sess.callerID != "" && sess.callerID != sess.userID {
 		eeidOverride = farmerstate.GetMiscSettingString(sess.callerID, "encrypted_ei_id")
 	}
 
 	apiStart := time.Now()
-	coopStatus, err := getBoostHelperCoopStatus(sess.contractID, sess.coopID, eeidOverride, bypassCache)
+	coopStatus, err := fetchBoostHelperCoopStatusDeduped(sess.contractID, sess.coopID, eeidOverride, bypassCache)
 	apiDuration := time.Since(apiStart)
 	sess.lastAPIDuration = apiDuration
 
@@ -475,7 +518,7 @@ func fetchAndRenderBoostHelper(sess *boostHelperSession, bypassCache bool) []dc.
 				Content: fmt.Sprintf("Unable to fetch coop status for **%s/%s**: %v", sess.contractID, sess.coopID, err),
 			},
 			buildBoostHelperButtons(sess, true),
-		}
+		}, nil
 	}
 	if coopStatus == nil {
 		return []dc.LayoutComponent{
@@ -483,7 +526,7 @@ func fetchAndRenderBoostHelper(sess *boostHelperSession, bypassCache bool) []dc.
 				Content: fmt.Sprintf("No coop status data returned for **%s/%s**.", sess.contractID, sess.coopID),
 			},
 			buildBoostHelperButtons(sess, true),
-		}
+		}, nil
 	}
 	if coopStatus.GetResponseStatus() != ei.ContractCoopStatusResponse_NO_ERROR {
 		statusName := ei.ContractCoopStatusResponse_ResponseStatus_name[int32(coopStatus.GetResponseStatus())]
@@ -495,7 +538,7 @@ func fetchAndRenderBoostHelper(sess *boostHelperSession, bypassCache bool) []dc.
 				Content: fmt.Sprintf("Coop status query for **%s/%s** returned `%s`.", sess.contractID, sess.coopID, statusName),
 			},
 			buildBoostHelperButtons(sess, true),
-		}
+		}, nil
 	}
 
 	if actualCoopID := strings.TrimSpace(coopStatus.GetCoopIdentifier()); actualCoopID != "" {
@@ -733,7 +776,7 @@ func formatBoostHelperCoopHeader(contractID, coopID string, eiContract ei.EggInc
 	return fmt.Sprintf("%s`%s`/[**%s**](%s)", prefix.String(), contractID, coopID, carpetLink)
 }
 
-func renderBoostHelperFromStatus(sess *boostHelperSession, coopStatus *ei.ContractCoopStatusResponse) []dc.LayoutComponent {
+func renderBoostHelperFromStatus(sess *boostHelperSession, coopStatus *ei.ContractCoopStatusResponse) ([]dc.LayoutComponent, []dc.File) {
 	tracked := findTrackedContractForBoostHelper(sess.channelID, sess.contractID, sess.coopID)
 	entries := buildBoostHelperContribEntries(sess, coopStatus, tracked)
 	eiContract, hasEIContract := ei.GetEggIncContract(sess.contractID)
@@ -745,7 +788,7 @@ func renderBoostHelperFromStatus(sess *boostHelperSession, coopStatus *ei.Contra
 				Content: fmt.Sprintf("%s\nNo active farmers found in coop **%s/%s**.", coopHeader, sess.contractID, sess.coopID),
 			},
 			buildBoostHelperButtons(sess, true),
-		}
+		}, nil
 	}
 
 	var matchedIndices []int
@@ -874,11 +917,14 @@ func renderBoostHelperFromStatus(sess *boostHelperSession, coopStatus *ei.Contra
 	fullyBoostedForCS := allBoosted && hasEIContract && isCoopFullyBoosted(eiContract, tracked, entries, coopStatus)
 	sess.fullyBoosted = fullyBoostedForCS
 
-	var secondarySection string
+	var secondaryComps []dc.LayoutComponent
+	var secondaryFiles []dc.File
 	if fullyBoostedForCS {
-		secondarySection, _ = buildBoostHelperCsEstimateText(sess, eiContract, tracked, coopStatus)
+		secondaryComps, secondaryFiles, _ = buildBoostHelperCsEstimateText(sess, eiContract, tracked, coopStatus)
 	} else if !allBoosted {
-		secondarySection = buildRemainingCoopBoostEstimatesText(sess, eiContract, hasEIContract, tracked, virtualContract, entries, entryBoosters, entryHasPaidBoost, selectedIdx, coopStatus, now)
+		if secText := buildRemainingCoopBoostEstimatesText(sess, eiContract, hasEIContract, tracked, virtualContract, entries, entryBoosters, entryHasPaidBoost, selectedIdx, coopStatus, now); secText != "" {
+			secondaryComps = []dc.LayoutComponent{dc.TextDisplay{Content: secText}}
+		}
 	}
 
 	if selectedIdx == -1 {
@@ -886,17 +932,15 @@ func renderBoostHelperFromStatus(sess *boostHelperSession, coopStatus *ei.Contra
 			coopHeader)
 		var comps []dc.LayoutComponent
 		comps = append(comps, dc.TextDisplay{Content: prompt})
-		if secondarySection != "" {
-			comps = append(comps,
-				dc.Separator{Divider: true, Spacing: dc.SeparatorSpacingSmall},
-				dc.TextDisplay{Content: secondarySection},
-			)
+		if len(secondaryComps) > 0 {
+			comps = append(comps, dc.Separator{Divider: true, Spacing: dc.SeparatorSpacingSmall})
+			comps = append(comps, secondaryComps...)
 		}
 		if selectRow, ok := buildBoostHelperFarmerSelectRow(sess, entries, -1); ok {
 			comps = append(comps, selectRow)
 		}
 		comps = append(comps, buildBoostHelperButtons(sess, true))
-		return comps
+		return comps, secondaryFiles
 	}
 
 	targetEntry := entries[selectedIdx]
@@ -922,11 +966,9 @@ func renderBoostHelperFromStatus(sess *boostHelperSession, coopStatus *ei.Contra
 	var components []dc.LayoutComponent
 	scheduleMsg := coopHeader + "\n" + formatBoostScheduleWithOptions(virtualContract, targetBooster, sched, !targetPopFull)
 	components = append(components, dc.TextDisplay{Content: scheduleMsg})
-	if secondarySection != "" {
-		components = append(components,
-			dc.Separator{Divider: true, Spacing: dc.SeparatorSpacingSmall},
-			dc.TextDisplay{Content: secondarySection},
-		)
+	if len(secondaryComps) > 0 {
+		components = append(components, dc.Separator{Divider: true, Spacing: dc.SeparatorSpacingSmall})
+		components = append(components, secondaryComps...)
 	}
 	if sess.showFarmerSelect && len(entries) > 1 {
 		if selectRow, ok := buildBoostHelperFarmerSelectRow(sess, entries, selectedIdx); ok {
@@ -940,7 +982,7 @@ func renderBoostHelperFromStatus(sess *boostHelperSession, coopStatus *ei.Contra
 		})
 	}
 	components = append(components, buildBoostHelperButtons(sess, disableTokens))
-	return components
+	return components, secondaryFiles
 }
 
 func isContributorAppearBoosted(contrib *ei.ContractCoopStatusResponse_ContributionInfo, modHab float64) bool {
@@ -1475,10 +1517,10 @@ func buildRemainingCoopBoostEstimatesText(
 	return sb.String()
 }
 
-func buildBoostHelperCsEstimateText(sess *boostHelperSession, eiContract ei.EggIncContract, tracked *Contract, coopStatus *ei.ContractCoopStatusResponse) (string, bool) {
+func buildBoostHelperCsEstimateText(sess *boostHelperSession, eiContract ei.EggIncContract, tracked *Contract, coopStatus *ei.ContractCoopStatusResponse) ([]dc.LayoutComponent, []dc.File, bool) {
 	summaryStr, fields, contractScore := computeCoopStatusTeamwork(sess.channelID, sess.contractID, sess.coopID, eiContract, coopStatus, time.Now(), "", false)
 	if fields == nil || len(contractScore.playerParamters) == 0 {
-		return "", false
+		return nil, nil, false
 	}
 
 	rows := buildProjectedScoreRows(contractScore)
@@ -1521,26 +1563,36 @@ func buildBoostHelperCsEstimateText(sess *boostHelperSession, eiContract ei.EggI
 		}
 	}
 
-	srMode := false
-	if sess.userID != "" {
-		srMode = farmerstate.GetMiscSettingFlag(sess.userID, "sr-mode")
+	srMode := true
+	title := "## Projected SR Scores"
+
+	header := title + "\n" + strings.TrimSpace(summaryStr)
+	imgBytes, imgErr := RenderScoreTableImage(rows, srMode, anyDiffs)
+	if imgErr == nil && len(imgBytes) > 0 {
+		files := []dc.File{
+			{
+				Name:        "boost_helper_scores.png",
+				ContentType: "image/png",
+				Reader:      bytes.NewReader(imgBytes),
+			},
+		}
+		comps := []dc.LayoutComponent{
+			dc.TextDisplay{Content: header},
+			dc.MediaGallery{Items: []dc.MediaItem{{URL: "attachment://boost_helper_scores.png"}}},
+		}
+		return comps, files, true
 	}
-	title := "## Projected Scores"
-	if srMode {
-		title = "## Projected SR Scores"
+	if imgErr != nil {
+		log.Printf("boost-helper score table image error: %v", imgErr)
 	}
 
 	table := RenderScoreTableANSI(rows, srMode, anyDiffs)
-	var sb strings.Builder
-	sb.WriteString(title)
-	sb.WriteByte('\n')
-	sb.WriteString(strings.TrimSpace(summaryStr))
-	sb.WriteByte('\n')
-	sb.WriteString(table)
-	return sb.String(), true
+	return []dc.LayoutComponent{
+		dc.TextDisplay{Content: header + "\n" + table},
+	}, nil, true
 }
 
-func maybeEnrichBoostHelperArchivesAsync(sess *boostHelperSession, onUpdated func([]dc.LayoutComponent)) {
+func maybeEnrichBoostHelperArchivesAsync(sess *boostHelperSession, onUpdated func([]dc.LayoutComponent, []dc.File)) {
 	if sess == nil || onUpdated == nil {
 		return
 	}
@@ -1593,9 +1645,9 @@ func maybeEnrichBoostHelperArchivesAsync(sess *boostHelperSession, onUpdated fun
 			return
 		}
 		sess.prevScores = foundMap
-		updated := renderBoostHelperFromStatus(sess, sess.lastCoopStatus)
+		updated, updatedFiles := renderBoostHelperFromStatus(sess, sess.lastCoopStatus)
 		sess.mu.Unlock()
-		onUpdated(updated)
+		onUpdated(updated, updatedFiles)
 	}()
 }
 
