@@ -625,10 +625,11 @@ func TestHandleBoostHelperCommand_FullyBoostedShowsCsEstimate(t *testing.T) {
 	srRefreshEv := dctest.ComponentButtonEventWithUser(buttons[0].CustomID, callerID)
 	HandleBoostHelperButtons(srRefreshEv)
 	srAll := extractAllTextDisplays(srRefreshEv.LastResponse.Components)
-	for _, want := range []string{"## Projected SR Scores", "Contr", "TmWk", "BTV"} {
-		if !strings.Contains(srAll, want) {
-			t.Errorf("expected sr-mode CS table to contain %q, got:\n%s", want, srAll)
-		}
+	if !strings.Contains(srAll, "## Projected SR Scores") {
+		t.Errorf("expected sr-mode CS table to contain %q, got:\n%s", "## Projected SR Scores", srAll)
+	}
+	if len(srRefreshEv.LastResponse.Files) == 0 || srRefreshEv.LastResponse.Files[0].Name != "boost_helper_scores.png" {
+		t.Errorf("expected boost_helper_scores.png image attachment, got %+v", srRefreshEv.LastResponse.Files)
 	}
 }
 
