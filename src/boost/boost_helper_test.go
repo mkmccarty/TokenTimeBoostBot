@@ -243,15 +243,17 @@ func TestHandleBoostHelperCommand_VerifiedActiveBoostAndRefresh(t *testing.T) {
 	}
 
 	buttons := extractActionRowButtons(cmdEv.LastFollowup.Components)
-	if len(buttons) != 5 {
-		t.Fatalf("expected 5 buttons (Refresh, -1 Token, +1 Token, Contract Watch, Close), got %d", len(buttons))
+	if len(buttons) != 4 {
+		t.Fatalf("expected 4 buttons (Refresh, CS Estimate, Contract Watch, Close), got %d", len(buttons))
 	}
 	refreshBtn := buttons[0]
 	if refreshBtn.Label != "Refresh" {
 		t.Errorf("expected first button to be Refresh, got %q", refreshBtn.Label)
 	}
-	if !buttons[1].Disabled || !buttons[2].Disabled {
-		t.Errorf("expected token buttons to be disabled when paid boosts are verified")
+	for _, b := range buttons {
+		if b.Label == "-1 Token" || b.Label == "+1 Token" {
+			t.Errorf("did not expect token button %q when paid boosts are verified", b.Label)
+		}
 	}
 
 	// Advance population to exceed CR threshold and press Refresh
@@ -342,8 +344,8 @@ func TestHandleBoostHelperCommand_PreBoostTokenAdjustmentAndNoFalseOfflineBoost(
 	}
 
 	buttons := extractActionRowButtons(cmdEv.LastFollowup.Components)
-	if len(buttons) != 5 {
-		t.Fatalf("expected 5 buttons, got %d", len(buttons))
+	if len(buttons) != 6 {
+		t.Fatalf("expected 6 buttons, got %d", len(buttons))
 	}
 	subBtn := buttons[1]
 	addBtn := buttons[2]
@@ -616,8 +618,10 @@ func TestHandleBoostHelperCommand_FullyBoostedShowsCsEstimate(t *testing.T) {
 
 	// Token adjustment buttons should be disabled once coop is fully boosted
 	refreshedButtons := extractActionRowButtons(refreshEv.LastResponse.Components)
-	if !refreshedButtons[1].Disabled || !refreshedButtons[2].Disabled {
-		t.Errorf("expected -1/+1 Token buttons to be disabled when coop is fully boosted")
+	for _, b := range refreshedButtons {
+		if b.Label == "-1 Token" || b.Label == "+1 Token" {
+			t.Errorf("did not expect token button %q when coop is fully boosted", b.Label)
+		}
 	}
 
 	// 3. Respects sticky sr-mode flag ("## Projected SR Scores" with Contr/TmWk/BTV columns)
