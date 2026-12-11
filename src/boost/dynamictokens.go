@@ -318,6 +318,9 @@ func calculateBoostSchedule(contract *Contract, booster *Booster, now time.Time)
 	tokens := 6
 	if booster != nil {
 		tokens = booster.TokensWanted
+		if (booster.BoostState == BoostStateBoosted || !booster.EndTime.IsZero()) && booster.VerifiedTokensSpent > 0 {
+			tokens = booster.VerifiedTokensSpent
+		}
 	}
 	if tokens < 0 {
 		tokens = 0
@@ -1646,6 +1649,9 @@ func applyContributorBoostAndPop(b *Booster, contrib *ei.ContractCoopStatusRespo
 		}
 	}
 
+	if contrib.BoostTokensSpent != nil && contrib.GetBoostTokensSpent() > 0 {
+		b.VerifiedTokensSpent = int(contrib.GetBoostTokensSpent())
+	}
 	boostMulti, boostIcons := extractContributorActiveBoosts(activeBoosts)
 	if boostMulti > 0 {
 		b.VerifiedBoostMulti = boostMulti

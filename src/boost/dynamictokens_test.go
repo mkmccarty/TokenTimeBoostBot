@@ -1466,3 +1466,39 @@ func TestFormatAPIDuration(t *testing.T) {
 		}
 	}
 }
+
+func TestBoostSchedule_UsesVerifiedTokensSpent(t *testing.T) {
+	now := time.Now()
+	b := &Booster{
+		UserID:       "userA",
+		BoostState:   BoostStateBoosted,
+		TokensWanted: 6,
+		StartTime:    now.Add(-2 * time.Minute),
+	}
+
+	// Zero tokens spent in API response -> game hasn't updated yet, keep TokensWanted
+	var zeroSpent uint32 = 0
+	applyContributorBoostAndPop(b, &ei.ContractCoopStatusResponse_ContributionInfo{
+		BoostTokensSpent: &zeroSpent,
+	})
+	if b.VerifiedTokensSpent != 0 {
+		t.Fatalf("expected VerifiedTokensSpent to remain 0, got %d", b.VerifiedTokensSpent)
+	}
+	sched := calculateBoostSchedule(nil, b, now)
+	if sched.Tokens != 6 {
+		t.Errorf("expected schedule tokens to fall back to TokensWanted (6), got %d", sched.Tokens)
+	}
+
+	// Non-zero tokens spent in API response -> use actual tokens spent
+	var actualSpent uint32 = 8
+	applyContributorBoostAndPop(b, &ei.ContractCoopStatusResponse_ContributionInfo{
+		BoostTokensSpent: &actualSpent,
+	})
+	if b.VerifiedTokensSpent != 8 {
+		t.Fatalf("expected VerifiedTokensSpent to be 8, got %d", b.VerifiedTokensSpent)
+	}
+	sched = calculateBoostSchedule(nil, b, now)
+	if sched.Tokens != 8 {
+		t.Errorf("expected schedule tokens to use VerifiedTokensSpent (8), got %d", sched.Tokens)
+	}
+}
