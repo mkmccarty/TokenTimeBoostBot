@@ -139,8 +139,8 @@ func HandleCsEstimateButtons(e *dc.ComponentEvent) {
 		expired = time.Since(createdAt) > ttl
 	}
 
-	// Keep everything except the action row buttons other than Completion Watch.
-	kept := e.MessageComponentsKeepingButtons("watch-ccomp-toggle#")
+	// Keep everything except the action row buttons other than Silo Watch and Completion Watch.
+	kept := e.MessageComponentsKeepingButtons("watch-csilos-toggle#", "watch-ccomp-toggle#")
 
 	reaction := strings.Split(e.CustomID(), "#")
 	if err := e.DeferUpdate(); err != nil {
