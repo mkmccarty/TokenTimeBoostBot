@@ -1061,8 +1061,12 @@ func renderBoostHelperFromStatus(sess *boostHelperSession, coopStatus *ei.Contra
 
 	sched := calculateBoostSchedule(virtualContract, targetBooster, now)
 	sess.currentTokens = sched.Tokens
-	targetPopFull := isContributorAppearBoosted(targetEntry.contrib, modHab) ||
-		(sched.MaxShippingPopulation > 0 && sched.CurrentPopulation >= 0.99*sched.MaxShippingPopulation)
+	var targetPopFull bool
+	if sched.MaxShippingPopulation > 0 {
+		targetPopFull = sched.CurrentPopulation >= 0.99*sched.MaxShippingPopulation
+	} else {
+		targetPopFull = isContributorAppearBoosted(targetEntry.contrib, modHab)
+	}
 
 	var components []dc.LayoutComponent
 	scheduleMsg := coopHeader + "\n" + formatBoostScheduleWithOptions(virtualContract, targetBooster, sched, !targetPopFull)
