@@ -1155,7 +1155,10 @@ func TestChickenRunAltSelection(t *testing.T) {
 	client := dctest.New()
 	c := &Contract{
 		ContractHash: "test-cr-alt-select",
-		Order:        []string{"user1", "alt1", "alt2"},
+		Location: []*LocationData{
+			{GuildID: "100", ChannelID: "101"},
+		},
+		Order: []string{"user1", "alt1", "alt2"},
 		Boosters: map[string]*Booster{
 			"user1": {
 				UserID:     "user1",
