@@ -733,13 +733,15 @@ func TestLinkedAltBidirectionalInteractions(t *testing.T) {
 		t.Errorf("resolveBoostClickUserID(alt, other) = %q, want %q", got, altID)
 	}
 
-	// 2. buttonReactionRunChickens works when alt clicks and main is boosted
+	// 2. buttonReactionRunChickens works when alt clicks and main is the only unrun boosted account
 	client := dctest.New().
 		WithGuild(guildID, "Test Guild").
 		WithChannel(channelID, guildID, "contract-channel")
 	c2 := makeContract()
 	c2.Boosters[mainID].BoostState = BoostStateBoosted
 	c2.Boosters[altID].BoostState = BoostStateUnboosted
+	c2.Boosters[altID].RunChickensTime = time.Now()
+	c2.Boosters[alt2ID].RunChickensTime = time.Now()
 	ok, _ := buttonReactionRunChickens(client, c2, altID)
 	if !ok {
 		t.Fatalf("expected buttonReactionRunChickens from altID to succeed for boosted mainID")

@@ -1150,3 +1150,99 @@ func TestChickenRunExpiredMessageEdit(t *testing.T) {
 		t.Errorf("expected expired message edit from RanCoop, got: %+v", client.EditedMessages[0])
 	}
 }
+
+func TestChickenRunAltSelection(t *testing.T) {
+	client := dctest.New()
+	c := &Contract{
+		ContractHash: "test-cr-alt-select",
+		Order:        []string{"user1", "alt1", "alt2"},
+		Boosters: map[string]*Booster{
+			"user1": {
+				UserID:     "user1",
+				Nick:       "Player1",
+				BoostState: BoostStateBoosted,
+				Alts:       []string{"alt1", "alt2"},
+			},
+			"alt1": {
+				UserID:        "alt1",
+				Nick:          "Player1Alt1",
+				BoostState:    BoostStateTokenTime,
+				AltController: "user1",
+			},
+			"alt2": {
+				UserID:        "alt2",
+				Nick:          "Player1Alt2",
+				BoostState:    BoostStateUnboosted,
+				AltController: "user1",
+			},
+		},
+		CRMessageIDs: make(map[string]string),
+	}
+
+	// 1. Multiple unrun accounts -> returns ephemeral prompt with status of all accounts and buttons for unrun accounts
+	ok, msg, components := buttonReactionRunChickensForTarget(client, c, "user1", "")
+	if ok {
+		t.Fatalf("expected ok=false when prompting for alt selection")
+	}
+	if len(components) != 2 {
+		t.Fatalf("expected 2 components (TextDisplay + ActionRow), got %d", len(components))
+	}
+	if _, isText := components[0].(dc.TextDisplay); !isText {
+		t.Fatalf("expected dc.TextDisplay as first component, got %T", components[0])
+	}
+	row, isRow := components[1].(dc.ActionRow)
+	if !isRow {
+		t.Fatalf("expected dc.ActionRow, got %T", components[1])
+	}
+	if len(row.Components) != 3 {
+		t.Fatalf("expected 3 buttons (main + 2 alts), got %d", len(row.Components))
+	}
+	for _, want := range []string{
+		"**Player1**: 🚀 Boosted",
+		"**Player1Alt1**:",
+		"Receiving Tokens",
+		"**Player1Alt2**: Unboosted",
+	} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("expected prompt to contain %q, got:\n%s", want, msg)
+		}
+	}
+
+	// 2. Selecting a specific target (user1) requests chicken runs for user1
+	ok, _, selComponents := buttonReactionRunChickensForTarget(client, c, "user1", "user1")
+	if !ok {
+		t.Fatalf("expected ok=true when selecting boosted user1")
+	}
+	if len(selComponents) != 0 {
+		t.Fatalf("expected no components after selecting target, got %d", len(selComponents))
+	}
+	if c.Boosters["user1"].RunChickensTime.IsZero() {
+		t.Fatalf("expected user1 RunChickensTime to be set")
+	}
+	if !c.Boosters["alt1"].RunChickensTime.IsZero() || !c.Boosters["alt2"].RunChickensTime.IsZero() {
+		t.Fatalf("expected alt1 and alt2 RunChickensTime to remain zero")
+	}
+
+	// 3. Mark alt2 as already requested too -> only alt1 is unrun -> no prompt, picks alt1 directly
+	c.Boosters["alt2"].RunChickensTime = time.Now()
+	c.Boosters["alt1"].BoostState = BoostStateBoosted
+	ok, _, singleComponents := buttonReactionRunChickensForTarget(client, c, "user1", "")
+	if !ok {
+		t.Fatalf("expected ok=true when only a single unrun alt remains")
+	}
+	if len(singleComponents) != 0 {
+		t.Fatalf("expected no components when only a single unrun alt remains, got %d", len(singleComponents))
+	}
+	if c.Boosters["alt1"].RunChickensTime.IsZero() {
+		t.Fatalf("expected alt1 RunChickensTime to be set")
+	}
+
+	// 4. All accounts already requested -> returns already asked message
+	ok, alreadyMsg, noneComponents := buttonReactionRunChickensForTarget(client, c, "user1", "")
+	if ok || len(noneComponents) != 0 {
+		t.Fatalf("expected ok=false and no components when all accounts already requested")
+	}
+	if !strings.Contains(alreadyMsg, "already asked for Chicken Runs") {
+		t.Errorf("expected already asked message, got %q", alreadyMsg)
+	}
+}
