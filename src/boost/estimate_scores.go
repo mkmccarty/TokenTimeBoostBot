@@ -32,6 +32,7 @@ type ContractScore struct {
 	activeContractDurSeconds float64
 	showSiloWatch            bool
 	showCompletionWatch      bool
+	fullyBoosted             bool
 	playerParamters          []PlayerScoreParameters
 }
 
@@ -221,6 +222,18 @@ func runCsEstimate(e *dc.CommandEvent, p csEstimateParams) {
 			},
 		}); sendErr != nil {
 			log.Println("Cs-estsimate: FollowupMessageCreate:", sendErr)
+		}
+		return
+	}
+
+	if !contractScore.fullyBoosted && contractScore.contractLengthSeconds > 0 && contractScore.activeContractDurSeconds > float64(contractScore.contractLengthSeconds) {
+		if sendErr := e.Followup(dc.Message{
+			Ephemeral: p.ephemeral,
+			Components: []dc.LayoutComponent{
+				dc.TextDisplay{Content: "The contract isn't fully boosted yet and the estimated duration exceeds the contract's maximum duration. Please run this command again after everyone has boosted in the contract.\n\nBoost Bot assumes that everyone is boosting and all contract goals will be completed."},
+			},
+		}); sendErr != nil {
+			log.Println("Cs-estimate: FollowupMessageCreate:", sendErr)
 		}
 		return
 	}
