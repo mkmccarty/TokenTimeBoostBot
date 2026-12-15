@@ -405,6 +405,21 @@ func computeCoopStatusTeamwork(channelID string, contractID string, coopID strin
 		}
 	*/
 
+	fullyBoosted := coopStatus.GetAllGoalsAchieved() || coopStatus.GetSecondsSinceAllGoalsAchieved() > 0
+	if !fullyBoosted && len(coopStatus.GetContributors()) > 0 {
+		modHab := 1.0
+		if eiContract.ModifierHabCap > 0 {
+			modHab = eiContract.ModifierHabCap
+		}
+		fullyBoosted = true
+		for _, c := range coopStatus.GetContributors() {
+			if !isContributorAppearBoosted(c, modHab) {
+				fullyBoosted = false
+				break
+			}
+		}
+	}
+
 	// Build contractScores for csEstimates
 	contractScores = ContractScore{
 		coopID:                   coopID,
@@ -418,6 +433,7 @@ func computeCoopStatusTeamwork(channelID string, contractID string, coopID strin
 		activeContractDurSeconds: contractDurationSeconds,
 		showSiloWatch:            shouldShowContractSiloWatch(coopStatus, contractDurationSeconds, eiContract.Grade[grade].LengthInSeconds),
 		showCompletionWatch:      shouldShowContractCompletionWatch(coopStatus),
+		fullyBoosted:             fullyBoosted,
 	}
 
 	for _, c := range coopStatus.GetContributors() {
