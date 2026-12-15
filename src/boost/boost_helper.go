@@ -1724,6 +1724,7 @@ func maybeEnrichBoostHelperArchivesAsync(sess *boostHelperSession, onUpdated fun
 		return
 	}
 
+	fetchArchives := getBoostHelperArchives
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
@@ -1731,7 +1732,7 @@ func maybeEnrichBoostHelperArchivesAsync(sess *boostHelperSession, onUpdated fun
 			}
 		}()
 
-		archives, fetched, _, err := getBoostHelperArchives(names, "cxp_v0_2_0", false, true)
+		archives, fetched, _, err := fetchArchives(names, "cxp_v0_2_0", false, true)
 		if err != nil {
 			return
 		}

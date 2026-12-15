@@ -175,17 +175,33 @@ func HandleContractReactions(client dc.Client, e *dc.ComponentEvent) {
 			_, redraw = buttonReactionLast(client, e.GuildID(), e.ChannelID(), contract, userID)
 		}
 	case "cr":
+		targetUserID := ""
+		if len(reaction) >= 4 {
+			targetUserID = reaction[2]
+		}
 		var str string
 		var r bool
-		r, str = buttonReactionRunChickens(client, contract, userID)
+		var components []dc.LayoutComponent
+		r, str, components = buttonReactionRunChickensForTarget(client, contract, userID, targetUserID)
 		if r || isStale {
 			redraw = true
 		}
-		// Ack the message for every other command
-		_ = e.Followup(dc.Message{
-			Content:   str,
-			Ephemeral: true,
-		})
+		if targetUserID != "" && len(components) == 0 {
+			if r {
+				_ = e.DeleteResponse()
+			} else {
+				_ = e.EditResponse(dc.Message{
+					Content:    str,
+					Components: []dc.LayoutComponent{},
+				})
+			}
+		} else {
+			_ = e.Followup(dc.Message{
+				Content:    str,
+				Components: components,
+				Ephemeral:  true,
+			})
+		}
 	case "ranchicken":
 		targetUserID := ""
 		if len(reaction) >= 4 {
@@ -403,6 +419,75 @@ func buttonReactionSwap(client dc.Client, GuildID string, ChannelID string, cont
 }
 
 func buttonReactionRunChickens(client dc.Client, contract *Contract, cUserID string) (bool, string) {
+	ok, str, _ := buttonReactionRunChickensForTarget(client, contract, cUserID, "")
+	return ok, str
+}
+
+func formatBoosterStatusForCR(b *Booster) string {
+	var status string
+	switch b.BoostState {
+	case BoostStateBoosted:
+		status = "🚀 Boosted"
+	case BoostStateTokenTime:
+		status = ei.GetBotEmojiMarkdown("token") + " Receiving Tokens"
+	default:
+		status = "Unboosted"
+	}
+	if !b.RunChickensTime.IsZero() {
+		status += " " + ei.GetBotEmojiMarkdown("icon_chicken_run")
+	}
+	return status
+}
+
+func buildCRAltSelectionPrompt(contract *Contract, groupIDs []string, unrunIDs []string) (string, []dc.LayoutComponent) {
+	var sb strings.Builder
+	sb.WriteString("Select which account you are requesting chicken runs for:\n")
+	for _, id := range groupIDs {
+		b := contract.Boosters[id]
+		if b == nil {
+			continue
+		}
+		name := b.Nick
+		if name == "" {
+			name = b.Name
+		}
+		fmt.Fprintf(&sb, "- **%s**: %s\n", name, formatBoosterStatusForCR(b))
+	}
+
+	components := []dc.LayoutComponent{
+		dc.TextDisplay{Content: sb.String()},
+	}
+	var currentRow []dc.InteractiveComponent
+	for _, id := range unrunIDs {
+		b := contract.Boosters[id]
+		if b == nil {
+			continue
+		}
+		name := b.Nick
+		if name == "" {
+			name = b.Name
+		}
+		style := dc.ButtonSecondary
+		if b.BoostState == BoostStateBoosted {
+			style = dc.ButtonPrimary
+		}
+		currentRow = append(currentRow, dc.Button{
+			Label:    runewidth.Truncate(name, 80, ""),
+			Style:    style,
+			CustomID: fmt.Sprintf("rc_#cr#%s#%s", id, contract.ContractHash),
+		})
+		if len(currentRow) == 5 {
+			components = append(components, dc.ActionRow{Components: currentRow})
+			currentRow = nil
+		}
+	}
+	if len(currentRow) > 0 {
+		components = append(components, dc.ActionRow{Components: currentRow})
+	}
+	return sb.String(), components
+}
+
+func buttonReactionRunChickensForTarget(client dc.Client, contract *Contract, cUserID string, targetUserID string) (bool, string, []dc.LayoutComponent) {
 	defer func() {
 		if r := recover(); r != nil {
 			contractHash := ""
@@ -419,28 +504,33 @@ func buttonReactionRunChickens(client dc.Client, contract *Contract, cUserID str
 		log.Printf("buttonReactionRunChickens invalid input: clientNil=%t contractNil=%t userID=%s",
 			client == nil, contract == nil, cUserID,
 		)
-		return false, "Unable to process chicken run request right now."
+		return false, "Unable to process chicken run request right now.", nil
 	}
 
 	userID := cUserID
 	var str string
 
 	if !UserInContract(contract, cUserID) {
-		return false, "You are not in this contract."
+		return false, "You are not in this contract.", nil
 	}
 
 	if contract.Boosters[cUserID] == nil {
 		log.Printf("buttonReactionRunChickens missing booster entry for user: contractHash=%s userID=%s",
 			contract.ContractHash, cUserID,
 		)
-		return false, "Unable to process chicken run request right now."
+		return false, "Unable to process chicken run request right now.", nil
 	}
 
 	// Indicate that a farmer is ready for chicken runs (works whether main or alt clicks)
 	_, ids := contractLinkedGroup(contract, cUserID)
-	if len(ids) > 1 {
-		var boostedID string
-		var fallbackID string
+	if targetUserID != "" {
+		if targetUserID != cUserID && !slices.Contains(ids, targetUserID) {
+			return false, "Unable to process chicken run request right now.", nil
+		}
+		userID = targetUserID
+	} else if len(ids) > 1 {
+		var groupIDs []string
+		var unrunIDs []string
 		for _, id := range contract.Order {
 			if slices.Contains(ids, id) {
 				alt := contract.Boosters[id]
@@ -450,19 +540,17 @@ func buttonReactionRunChickens(client dc.Client, contract *Contract, cUserID str
 					)
 					continue
 				}
-				if fallbackID == "" && alt.RunChickensTime.IsZero() {
-					fallbackID = id
-				}
-				if alt.BoostState == BoostStateBoosted && alt.RunChickensTime.IsZero() {
-					boostedID = id
-					break
+				groupIDs = append(groupIDs, id)
+				if alt.RunChickensTime.IsZero() {
+					unrunIDs = append(unrunIDs, id)
 				}
 			}
 		}
-		if boostedID != "" {
-			userID = boostedID
-		} else if fallbackID != "" {
-			userID = fallbackID
+		if len(unrunIDs) == 1 {
+			userID = unrunIDs[0]
+		} else if len(unrunIDs) > 1 {
+			prompt, components := buildCRAltSelectionPrompt(contract, groupIDs, unrunIDs)
+			return false, prompt, components
 		}
 	}
 
@@ -470,16 +558,16 @@ func buttonReactionRunChickens(client dc.Client, contract *Contract, cUserID str
 		log.Printf("buttonReactionRunChickens missing selected booster entry: contractHash=%s requestUserID=%s selectedUserID=%s",
 			contract.ContractHash, cUserID, userID,
 		)
-		return false, "Unable to process chicken run request right now."
+		return false, "Unable to process chicken run request right now.", nil
 	}
 
 	if !contract.Boosters[userID].RunChickensTime.IsZero() {
 		// Already asked for chicken runs
-		return false, "You've already asked for Chicken Runs, if you have an alternate use `/link-alternate` to link them to your main account and then ask for chicken runs."
+		return false, "You've already asked for Chicken Runs, if you have an alternate use `/link-alternate` to link them to your main account and then ask for chicken runs.", nil
 	}
 
 	canRequest := false
-	if contract.Boosters[userID].BoostState == BoostStateBoosted {
+	if contract.Boosters[userID].BoostState == BoostStateBoosted || targetUserID != "" {
 		canRequest = true
 	} else {
 		now := time.Now()
@@ -487,7 +575,7 @@ func buttonReactionRunChickens(client dc.Client, contract *Contract, cUserID str
 			canRequest = true
 		} else {
 			contract.Boosters[userID].LastCRAttempt = now
-			return false, fmt.Sprintf("You cannot request chicken runs as **%s** hasn't boosted yet. (Click the button again within 5 seconds to request anyway)", contract.Boosters[userID].Nick)
+			return false, fmt.Sprintf("You cannot request chicken runs as **%s** hasn't boosted yet. (Click the button again within 5 seconds to request anyway)", contract.Boosters[userID].Nick), nil
 		}
 	}
 
@@ -618,9 +706,9 @@ func buttonReactionRunChickens(client dc.Client, contract *Contract, cUserID str
 			}
 		}()
 		str = "You've asked for Chicken Runs, now what...\n...\nMaybe.. check on your habs and gusset?\nI'm sure you've already forced a game sync so no need to remind about that."
-		return true, str
+		return true, str, nil
 	}
-	return false, fmt.Sprintf("You cannot request chicken runs as **%s** hasn't boosted yet.", contract.Boosters[userID].Nick)
+	return false, fmt.Sprintf("You cannot request chicken runs as **%s** hasn't boosted yet.", contract.Boosters[userID].Nick), nil
 }
 
 // buildChickenRunLists returns who has/hasn't run chickens for requesterUserID.
