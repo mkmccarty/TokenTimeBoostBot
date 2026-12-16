@@ -1219,16 +1219,23 @@ func TestChickenRunAltSelection(t *testing.T) {
 	if len(selComponents) != 0 {
 		t.Fatalf("expected no components after selecting target, got %d", len(selComponents))
 	}
-	if c.Boosters["user1"].RunChickensTime.IsZero() {
+	c.mutex.Lock()
+	user1Zero := c.Boosters["user1"].RunChickensTime.IsZero()
+	alt1Zero := c.Boosters["alt1"].RunChickensTime.IsZero()
+	alt2Zero := c.Boosters["alt2"].RunChickensTime.IsZero()
+	c.mutex.Unlock()
+	if user1Zero {
 		t.Fatalf("expected user1 RunChickensTime to be set")
 	}
-	if !c.Boosters["alt1"].RunChickensTime.IsZero() || !c.Boosters["alt2"].RunChickensTime.IsZero() {
+	if !alt1Zero || !alt2Zero {
 		t.Fatalf("expected alt1 and alt2 RunChickensTime to remain zero")
 	}
 
 	// 3. Mark alt2 as already requested too -> only alt1 is unrun -> no prompt, picks alt1 directly
+	c.mutex.Lock()
 	c.Boosters["alt2"].RunChickensTime = time.Now()
 	c.Boosters["alt1"].BoostState = BoostStateBoosted
+	c.mutex.Unlock()
 	ok, _, singleComponents := buttonReactionRunChickensForTarget(client, c, "user1", "")
 	if !ok {
 		t.Fatalf("expected ok=true when only a single unrun alt remains")
@@ -1236,7 +1243,10 @@ func TestChickenRunAltSelection(t *testing.T) {
 	if len(singleComponents) != 0 {
 		t.Fatalf("expected no components when only a single unrun alt remains, got %d", len(singleComponents))
 	}
-	if c.Boosters["alt1"].RunChickensTime.IsZero() {
+	c.mutex.Lock()
+	alt1StillZero := c.Boosters["alt1"].RunChickensTime.IsZero()
+	c.mutex.Unlock()
+	if alt1StillZero {
 		t.Fatalf("expected alt1 RunChickensTime to be set")
 	}
 
