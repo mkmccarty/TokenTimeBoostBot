@@ -272,6 +272,27 @@ func LoadEggscapeCoopIDs(filename string) {
 	log.Printf("Loaded %d eggscape coop ID codes", len(loaded.CoopCodes))
 }
 
+const coopSaltChars = "abcdefghijklmnopqrstuvwxyz0123456789"
+
+func randomAlphanumeric(n int) string {
+	b := make([]byte, n)
+	for i := range b {
+		b[i] = coopSaltChars[rand.IntN(len(coopSaltChars))]
+	}
+	return string(b)
+}
+
+func saltEggscapeCoopID(code string) string {
+	switch rand.IntN(3) {
+	case 0:
+		return randomAlphanumeric(2) + "-" + code
+	case 1:
+		return code + "-" + randomAlphanumeric(2)
+	default:
+		return randomAlphanumeric(2) + "-" + code + "-" + randomAlphanumeric(2)
+	}
+}
+
 func handleCoopIDAutoComplete(e *dc.AutocompleteEvent, search string) {
 	if !guildstate.GetGuildSettingFlag(e.GuildID(), "coopid_suggestions") {
 		recent := farmerstate.GetRecentCoopIDs(e.UserID())
@@ -296,7 +317,8 @@ func handleCoopIDAutoComplete(e *dc.AutocompleteEvent, search string) {
 	if search == "" {
 		rand.Shuffle(len(codes), func(a, b int) { codes[a], codes[b] = codes[b], codes[a] })
 		for _, code := range codes {
-			choices = append(choices, dc.Choice[string]{Name: code, Value: code})
+			salted := saltEggscapeCoopID(code)
+			choices = append(choices, dc.Choice[string]{Name: salted, Value: salted})
 			if len(choices) >= maxAutocompleteChoices {
 				break
 			}
@@ -304,7 +326,8 @@ func handleCoopIDAutoComplete(e *dc.AutocompleteEvent, search string) {
 	} else {
 		for _, code := range codes {
 			if strings.Contains(code, search) {
-				choices = append(choices, dc.Choice[string]{Name: code, Value: code})
+				salted := saltEggscapeCoopID(code)
+				choices = append(choices, dc.Choice[string]{Name: salted, Value: salted})
 				if len(choices) >= maxAutocompleteChoices {
 					break
 				}
