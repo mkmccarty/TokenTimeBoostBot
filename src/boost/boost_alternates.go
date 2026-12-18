@@ -149,20 +149,22 @@ func canManageBooster(client dc.Client, contract *Contract, callerID string, tar
 
 // HandleBoostOrderRoleCommand handles the /boost-order-role command.
 func HandleBoostOrderRoleCommand(client dc.Client, e *dc.CommandEvent) {
-	if e.GuildID() == "" {
-		_ = e.Respond(dc.Message{
-			Content:   "This command can only be run in a server.",
+	_ = e.Defer(true)
+	reply := func(content string) {
+		_ = e.Followup(dc.Message{
+			Content:   content,
 			Ephemeral: true,
 		})
+	}
+
+	if e.GuildID() == "" {
+		reply("This command can only be run in a server.")
 		return
 	}
 
 	contract := FindContract(e.ChannelID())
 	if contract == nil {
-		_ = e.Respond(dc.Message{
-			Content:   "Contract not found in this channel.",
-			Ephemeral: true,
-		})
+		reply("Contract not found in this channel.")
 		return
 	}
 
@@ -190,15 +192,9 @@ func HandleBoostOrderRoleCommand(client dc.Client, e *dc.CommandEvent) {
 				matchedIDs = []string{userID}
 			} else {
 				if isCoord {
-					_ = e.Respond(dc.Message{
-						Content:   "Please specify one or more farmers to set a role for.",
-						Ephemeral: true,
-					})
+					reply("Please specify one or more farmers to set a role for.")
 				} else {
-					_ = e.Respond(dc.Message{
-						Content:   "You are not in this contract.",
-						Ephemeral: true,
-					})
+					reply("You are not in this contract.")
 				}
 				return
 			}
@@ -207,28 +203,19 @@ func HandleBoostOrderRoleCommand(client dc.Client, e *dc.CommandEvent) {
 		}
 
 		if len(matchedIDs) == 0 && len(notFound) > 0 {
-			_ = e.Respond(dc.Message{
-				Content:   fmt.Sprintf("Could not find the following farmers in this contract: %s", strings.Join(notFound, ", ")),
-				Ephemeral: true,
-			})
+			reply(fmt.Sprintf("Could not find the following farmers in this contract: %s", strings.Join(notFound, ", ")))
 			return
 		}
 
 		if len(matchedIDs) == 0 {
-			_ = e.Respond(dc.Message{
-				Content:   "No farmers specified to set a role for.",
-				Ephemeral: true,
-			})
+			reply("No farmers specified to set a role for.")
 			return
 		}
 
 		if !isCoord {
 			for _, targetID := range matchedIDs {
 				if !canManageBooster(client, contract, userID, targetID) {
-					_ = e.Respond(dc.Message{
-						Content:   "Only contract coordinators or channel admins can manage boost order roles for other farmers.",
-						Ephemeral: true,
-					})
+					reply("Only contract coordinators or channel admins can manage boost order roles for other farmers.")
 					return
 				}
 			}
@@ -286,7 +273,7 @@ func HandleBoostOrderRoleCommand(client dc.Client, e *dc.CommandEvent) {
 		if len(notFound) > 0 {
 			msg += fmt.Sprintf("\n-# Not found in contract: %s", strings.Join(notFound, ", "))
 		}
-		_ = e.Respond(dc.Message{Content: msg, Ephemeral: true})
+		reply(msg)
 
 	case "clear":
 		farmersInput, _ := e.OptString("farmers")
@@ -308,50 +295,32 @@ func HandleBoostOrderRoleCommand(client dc.Client, e *dc.CommandEvent) {
 				}
 			} else {
 				if isCoord {
-					_ = e.Respond(dc.Message{
-						Content:   "Please specify one or more farmers to reset to Main, or 'all'.",
-						Ephemeral: true,
-					})
+					reply("Please specify one or more farmers to reset to Main, or 'all'.")
 				} else {
-					_ = e.Respond(dc.Message{
-						Content:   "You are not in this contract.",
-						Ephemeral: true,
-					})
+					reply("You are not in this contract.")
 				}
 				return
 			}
 		case "all":
 			if !isCoord {
-				_ = e.Respond(dc.Message{
-					Content:   "Only contract coordinators or channel admins can clear all boost order roles.",
-					Ephemeral: true,
-				})
+				reply("Only contract coordinators or channel admins can clear all boost order roles.")
 				return
 			}
 			isAll = true
 		default:
 			matchedIDs, notFound = parseContractFarmerList(contract, farmersInput)
 			if len(matchedIDs) == 0 && len(notFound) > 0 {
-				_ = e.Respond(dc.Message{
-					Content:   fmt.Sprintf("Could not find the following farmers in this contract: %s", strings.Join(notFound, ", ")),
-					Ephemeral: true,
-				})
+				reply(fmt.Sprintf("Could not find the following farmers in this contract: %s", strings.Join(notFound, ", ")))
 				return
 			}
 			if len(matchedIDs) == 0 {
-				_ = e.Respond(dc.Message{
-					Content:   "No matching farmers found in this contract to clear.",
-					Ephemeral: true,
-				})
+				reply("No matching farmers found in this contract to clear.")
 				return
 			}
 			if !isCoord {
 				for _, targetID := range matchedIDs {
 					if !canManageBooster(client, contract, userID, targetID) {
-						_ = e.Respond(dc.Message{
-							Content:   "Only contract coordinators or channel admins can manage boost order roles for other farmers.",
-							Ephemeral: true,
-						})
+						reply("Only contract coordinators or channel admins can manage boost order roles for other farmers.")
 						return
 					}
 				}
@@ -412,30 +381,18 @@ func HandleBoostOrderRoleCommand(client dc.Client, e *dc.CommandEvent) {
 					}
 				}
 				if clearedSticky {
-					_ = e.Respond(dc.Message{
-						Content:   "Removed sticky role setting for future contracts.",
-						Ephemeral: true,
-					})
+					reply("Removed sticky role setting for future contracts.")
 					return
 				}
 			}
 			if trimmed == "" {
 				if len(matchedIDs) > 1 {
-					_ = e.Respond(dc.Message{
-						Content:   "Neither you nor your linked alts currently have a non-Main role.",
-						Ephemeral: true,
-					})
+					reply("Neither you nor your linked alts currently have a non-Main role.")
 				} else {
-					_ = e.Respond(dc.Message{
-						Content:   "You currently have the default Main role.",
-						Ephemeral: true,
-					})
+					reply("You currently have the default Main role.")
 				}
 			} else {
-				_ = e.Respond(dc.Message{
-					Content:   "No matching non-Main roles to clear.",
-					Ephemeral: true,
-				})
+				reply("No matching non-Main roles to clear.")
 			}
 			return
 		}
@@ -451,10 +408,7 @@ func HandleBoostOrderRoleCommand(client dc.Client, e *dc.CommandEvent) {
 		if len(notFound) > 0 {
 			msg += fmt.Sprintf("\n-# Not found in contract: %s", strings.Join(notFound, ", "))
 		}
-		_ = e.Respond(dc.Message{
-			Content:   msg,
-			Ephemeral: true,
-		})
+		reply(msg)
 
 	case "list":
 		contract.mutex.Lock()
@@ -500,93 +454,108 @@ func HandleBoostOrderRoleCommand(client dc.Client, e *dc.CommandEvent) {
 			sb.WriteString("**Helpers (0):** None designated\n")
 		}
 
-		_ = e.Respond(dc.Message{
-			Content:   sb.String(),
-			Ephemeral: true,
-		})
+		reply(sb.String())
 	default:
-		_ = e.Respond(dc.Message{
-			Content:   "Unknown subcommand. Use `set`, `clear`, or `list`.",
-			Ephemeral: true,
-		})
+		reply("Unknown subcommand. Use `set`, `clear`, or `list`.")
 	}
 }
 
+func matchSingleContractFarmer(contract *Contract, token string) string {
+	t := strings.TrimSpace(token)
+	if t == "" || contract == nil {
+		return ""
+	}
+
+	// Check for a single mention (don't partially match strings containing multiple mentions)
+	if strings.HasPrefix(t, "<@") && strings.HasSuffix(t, ">") && !strings.ContainsAny(t, " \t") && strings.Count(t, "<@") == 1 {
+		if mentionID, isMention := parseMentionUserID(t); isMention {
+			if contract.Boosters[mentionID] != nil {
+				return mentionID
+			}
+		}
+		rawID := strings.TrimPrefix(strings.TrimSuffix(t, ">"), "<@")
+		rawID = strings.TrimPrefix(rawID, "!")
+		if contract.Boosters[rawID] != nil {
+			return rawID
+		}
+	}
+
+	cleanToken := strings.TrimPrefix(t, "@")
+
+	// Check direct UserID
+	if contract.Boosters[cleanToken] != nil {
+		return cleanToken
+	}
+
+	// Search by Nick / Name / UserName / GlobalName (case-insensitive)
+	tLower := strings.ToLower(cleanToken)
+	for uID, b := range contract.Boosters {
+		if strings.EqualFold(b.Nick, tLower) ||
+			strings.EqualFold(b.Name, tLower) ||
+			strings.EqualFold(b.UserName, tLower) ||
+			strings.EqualFold(b.GlobalName, tLower) {
+			return uID
+		}
+	}
+
+	// If still not found and token is a number, check if it matches a boost list position (1-100)
+	if num, err := strconv.Atoi(cleanToken); err == nil {
+		if num >= 1 && num <= len(contract.Order) && num <= 100 {
+			posID := contract.Order[num-1]
+			if contract.Boosters[posID] != nil {
+				return posID
+			}
+		}
+	}
+
+	return ""
+}
+
 // parseContractFarmerList extracts userIDs in the contract matching the input string.
+// Farmers can be separated by commas, semicolons, newlines, or spaces.
 func parseContractFarmerList(contract *Contract, input string) ([]string, []string) {
 	if contract == nil {
 		return nil, nil
 	}
 
-	// Split by comma, semicolon, space, newline
-	tokens := strings.FieldsFunc(input, func(r rune) bool {
+	// First split by comma, semicolon, newline, tab (preserving spaces so multi-word nicks match first)
+	chunks := strings.FieldsFunc(input, func(r rune) bool {
 		return r == ',' || r == ';' || r == '\n' || r == '\r' || r == '\t'
 	})
 
 	var matchedIDs []string
 	var notFound []string
 
-	for _, token := range tokens {
-		t := strings.TrimSpace(token)
-		if t == "" {
-			continue
-		}
-
-		foundID := ""
-
-		// Check for mention
-		if mentionID, isMention := parseMentionUserID(t); isMention {
-			if contract.Boosters[mentionID] != nil {
-				foundID = mentionID
-			}
-		} else if strings.HasPrefix(t, "<@") && strings.HasSuffix(t, ">") {
-			rawID := strings.TrimPrefix(strings.TrimSuffix(t, ">"), "<@")
-			rawID = strings.TrimPrefix(rawID, "!")
-			if contract.Boosters[rawID] != nil {
-				foundID = rawID
-			}
-		}
-
-		cleanToken := strings.TrimPrefix(t, "@")
-
-		// Check direct UserID
-		if foundID == "" && contract.Boosters[cleanToken] != nil {
-			foundID = cleanToken
-		}
-
-		// Search by Nick / Name / UserName / GlobalName (case-insensitive)
-		if foundID == "" {
-			tLower := strings.ToLower(cleanToken)
-			for uID, b := range contract.Boosters {
-				if strings.EqualFold(b.Nick, tLower) ||
-					strings.EqualFold(b.Name, tLower) ||
-					strings.EqualFold(b.UserName, tLower) ||
-					strings.EqualFold(b.GlobalName, tLower) {
-					foundID = uID
-					break
-				}
-			}
-		}
-
-		// If still not found and token is a number, check if it matches a boost list position (1-100)
-		if foundID == "" {
-			if num, err := strconv.Atoi(cleanToken); err == nil {
-				if num >= 1 && num <= len(contract.Order) && num <= 100 {
-					posID := contract.Order[num-1]
-					if contract.Boosters[posID] != nil {
-						foundID = posID
-					}
-				}
-			}
-		}
-
+	recordMatch := func(foundID, raw string) {
 		if foundID != "" {
 			if !slices.Contains(matchedIDs, foundID) {
 				matchedIDs = append(matchedIDs, foundID)
 			}
 		} else {
-			notFound = append(notFound, t)
+			notFound = append(notFound, raw)
 		}
+	}
+
+	for _, chunk := range chunks {
+		t := strings.TrimSpace(chunk)
+		if t == "" {
+			continue
+		}
+
+		if foundID := matchSingleContractFarmer(contract, t); foundID != "" {
+			recordMatch(foundID, t)
+			continue
+		}
+
+		// If the full chunk didn't match and contains spaces, split by whitespace
+		if strings.ContainsAny(t, " ") {
+			for _, sub := range strings.Fields(t) {
+				recordMatch(matchSingleContractFarmer(contract, sub), sub)
+			}
+			continue
+		}
+
+		recordMatch("", t)
 	}
 
 	return matchedIDs, notFound
