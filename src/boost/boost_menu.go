@@ -2,7 +2,6 @@ package boost
 
 import (
 	"fmt"
-	"log"
 	"sort"
 	"strconv"
 	"strings"
@@ -12,7 +11,6 @@ import (
 	"github.com/mkmccarty/TokenTimeBoostBot/src/dc"
 	"github.com/mkmccarty/TokenTimeBoostBot/src/ei"
 	"github.com/mkmccarty/TokenTimeBoostBot/src/farmerstate"
-	"github.com/mkmccarty/TokenTimeBoostBot/src/guildstate"
 )
 
 func sandboxArtifactLabelsFromBooster(booster *Booster) []string {
@@ -545,76 +543,7 @@ func HandleMenuReactions(client dc.Client, e *dc.ComponentEvent) {
 			Ephemeral: true,
 		})
 	case "adminlogs":
-		creatorIDs := make([]string, 0)
-		var locations []LocationData
-
-		contract.mutex.Lock()
-		creatorIDs = append(creatorIDs, contract.CreatorID...)
-		locations = make([]LocationData, 0, len(contract.Location))
-		for _, loc := range contract.Location {
-			if loc != nil {
-				locations = append(locations, *loc)
-			}
-		}
-		contract.mutex.Unlock()
-
-		// Check if the user is a coordinator for the contract
-		isCoordinator := false
-		for _, creatorID := range creatorIDs {
-			if creatorID == userID {
-				isCoordinator = true
-				break
-			}
-		}
-		if !isCoordinator {
-			for _, loc := range locations {
-				if guildstate.IsGuildCoordinator(loc.GuildID, userID) {
-					isCoordinator = true
-					break
-				}
-				perms, err := client.UserChannelPermissions(userID, loc.ChannelID)
-				if err != nil {
-					log.Println(err)
-					continue
-				}
-				if perms.Administrator() {
-					isCoordinator = true
-					break
-				}
-			}
-		}
-
-		if !isCoordinator {
-			_ = e.Respond(dc.Message{
-				Content:   "You are not a coordinator for this contract.",
-				Ephemeral: true,
-			})
-			return
-		}
-
-		// Fetch target channel from guild settings
-		guildID := ""
-		if len(locations) > 0 {
-			guildID = locations[0].GuildID
-		}
-		if guildID == "" {
-			_ = e.Respond(dc.Message{
-				Content:   "Unable to determine the guild for this contract.",
-				Ephemeral: true,
-			})
-			return
-		}
-		targetChannelID := guildstate.GetGuildSettingString(guildID, "admin_logs_channel")
-		if targetChannelID == "" {
-			_ = e.Respond(dc.Message{
-				Content:   "Admin logs are not configured for this server. Contact an admin to set the `admin_logs_channel` guildstate.",
-				Ephemeral: true,
-			})
-			return
-		}
-
-		// Pull up the contract data in the target channel
-		AdminContractReport(client, e, contract, targetChannelID)
+		handleAdminLogsMenu(client, e, contract, userID)
 	case "swap":
 		redraw := buttonReactionSwap(client, e.GuildID(), e.ChannelID(), contract, userID)
 		_ = e.DeferUpdate()

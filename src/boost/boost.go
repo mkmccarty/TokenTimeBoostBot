@@ -1904,6 +1904,7 @@ func RemoveFarmerByMention(client dc.Client, guildID string, channelID string, o
 					if allBoosted && len(contract.Order) == contract.CoopSize {
 						changeContractState(contract, ContractStateCompleted)
 						contract.EndTime = time.Now()
+						postAdminLogsOnCompletion(client, contract)
 					} else {
 						changeContractState(contract, ContractStateWaiting)
 					}
@@ -2202,6 +2203,7 @@ func Boosting(client dc.Client, guildID string, channelID string) error {
 		contract.clearCurrentBooster()
 		changeContractState(contract, ContractStateCompleted) // Waiting for sink
 		contract.EndTime = time.Now()
+		postAdminLogsOnCompletion(client, contract)
 	} else if allBoosted {
 		contract.clearCurrentBooster()
 		changeContractState(contract, ContractStateWaiting) // There could be more boosters joining later
@@ -2366,6 +2368,7 @@ func SkipBooster(client dc.Client, guildID string, channelID string, userID stri
 			contract.clearCurrentBooster()
 			changeContractState(contract, ContractStateCompleted) // Finished
 			contract.EndTime = time.Now()
+			postAdminLogsOnCompletion(client, contract)
 		} else if currentIdx == len(contract.Boosters) {
 			contract.clearCurrentBooster()
 			changeContractState(contract, ContractStateWaiting)
