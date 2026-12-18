@@ -106,7 +106,7 @@ const slashLinkAlternate string = "link-alternate"
 //go:embed doc/CustomBoostOrder.md
 var customBoostOrderDoc []byte
 
-const slashBoostOrderHelpers string = "boost-order-helpers"
+const slashBoostOrderRole string = "boost-order-role"
 const slashCustomBoostOrder string = "custom-boost-order"
 const slashTeamworkEval string = "teamwork"
 const slashEstimateTime string = "estimate-contract-time"
@@ -859,9 +859,9 @@ func setupCommands() {
 			Handler:  func(e *dc.CommandEvent) { boost.HandleContractSettingsCommand(botClient(), e) },
 		},
 		{
-			AppCmd:   boost.GetSlashBoostOrderHelpersCommand(slashBoostOrderHelpers),
+			AppCmd:   boost.GetSlashBoostOrderRoleCommand(slashBoostOrderRole),
 			Category: CmdCategoryStandard,
-			Handler:  func(e *dc.CommandEvent) { boost.HandleBoostOrderHelpersCommand(botClient(), e) },
+			Handler:  func(e *dc.CommandEvent) { boost.HandleBoostOrderRoleCommand(botClient(), e) },
 		},
 		{
 			AppCmd:       boost.GetSlashCustomBoostOrderCommand(slashCustomBoostOrder),

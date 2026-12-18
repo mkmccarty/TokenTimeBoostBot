@@ -248,13 +248,15 @@ type customRoleCondition int
 
 const (
 	roleConditionNone customRoleCondition = iota
+	roleConditionSIAB
 	roleConditionMain
 	roleConditionHelper
 )
 
 const (
-	RolePriorityMain   = 1
-	RolePriorityHelper = 2
+	RolePrioritySIAB   = 1
+	RolePriorityMain   = 2
+	RolePriorityHelper = 3
 )
 
 type customCriterion struct {
@@ -267,6 +269,7 @@ type customCriterion struct {
 	fuzzyStr      string
 	isConditional bool
 	targetRole    customRoleCondition
+	negateRole    bool
 	thenCrit      *customCriterion
 	hasElse       bool
 	elseCrit      *customCriterion
@@ -639,39 +642,55 @@ func getBoosterDeflectorSlotScore(b *Booster) int {
 }
 
 func getBoosterRolePriority(b *Booster) int {
-	if isBoosterHelper(b) {
+	switch getBoosterRole(b) {
+	case BoostRoleSIAB:
+		return RolePrioritySIAB
+	case BoostRoleHelper:
 		return RolePriorityHelper
+	default:
+		return RolePriorityMain
 	}
-	return RolePriorityMain
 }
 
 func getBoosterRoleString(b *Booster) (string, string) {
-	if isBoosterHelper(b) {
-		return "Helper", "red"
+	switch getBoosterRole(b) {
+	case BoostRoleSIAB:
+		return BoostRoleSIAB, "blue"
+	case BoostRoleHelper:
+		return BoostRoleHelper, "red"
+	default:
+		return BoostRoleMain, "green"
 	}
-	return "Main", "green"
+}
+
+func isBoosterSIAB(b *Booster) bool {
+	return getBoosterRole(b) == BoostRoleSIAB
 }
 
 func isBoosterHelper(b *Booster) bool {
-	if b == nil {
-		return false
-	}
-	return b.IsHelper || b.IsAlt
+	return getBoosterRole(b) == BoostRoleHelper
 }
 
 func isBoosterMain(b *Booster) bool {
-	return !isBoosterHelper(b)
+	return getBoosterRole(b) == BoostRoleMain
 }
 
 func (c customCriterion) matchesRole(b *Booster) bool {
+	var matched bool
 	switch c.targetRole {
+	case roleConditionSIAB:
+		matched = isBoosterSIAB(b)
 	case roleConditionMain:
-		return isBoosterMain(b)
+		matched = isBoosterMain(b)
 	case roleConditionHelper:
-		return isBoosterHelper(b)
+		matched = isBoosterHelper(b)
 	default:
 		return true
 	}
+	if c.negateRole {
+		return !matched
+	}
+	return matched
 }
 
 func parseCustomCriterion(s string) customCriterion {
@@ -689,18 +708,12 @@ func parseCustomCriterion(s string) customCriterion {
 
 		var targetRole customRoleCondition
 		switch roleStr {
+		case "SIAB", "SIABS":
+			targetRole = roleConditionSIAB
 		case "MAIN", "MAINS":
-			if isNot {
-				targetRole = roleConditionHelper
-			} else {
-				targetRole = roleConditionMain
-			}
+			targetRole = roleConditionMain
 		case "HELPER", "HELPERS", "ALT", "ALTS":
-			if isNot {
-				targetRole = roleConditionMain
-			} else {
-				targetRole = roleConditionHelper
-			}
+			targetRole = roleConditionHelper
 		default:
 			targetRole = roleConditionNone
 		}
@@ -712,6 +725,7 @@ func parseCustomCriterion(s string) customCriterion {
 				raw:           trimmed,
 				isConditional: true,
 				targetRole:    targetRole,
+				negateRole:    isNot,
 				thenCrit:      &thenCrit,
 			}
 			if len(m) > 5 && strings.TrimSpace(m[5]) != "" {
@@ -1254,6 +1268,7 @@ func getBoosterEliteDroneVal(b *Booster) float64 {
 type boosterEvalData struct {
 	userID          string
 	signupIndex     int
+	isSIAB          bool
 	isMain          bool
 	isHelper        bool
 	hasT4L          bool
@@ -1328,11 +1343,15 @@ func evaluateBoosterForCustom(contract *Contract, userID string, signupIdx int, 
 
 	if b != nil {
 		prio := getBoosterRolePriority(b)
+		data.isSIAB = prio == RolePrioritySIAB
+		data.isMain = prio == RolePriorityMain
 		data.isHelper = prio == RolePriorityHelper
-		data.isMain = !data.isHelper
-		if data.isMain {
+		switch prio {
+		case RolePrioritySIAB:
+			data.roleScore = 2.0
+		case RolePriorityMain:
 			data.roleScore = 1.0
-		} else {
+		default:
 			data.roleScore = 0.0
 		}
 		data.hasT4L = hasBoosterT4LDeflector(b)
@@ -1559,10 +1578,7 @@ func sortCustomRemaining(contract *Contract, unselected []string, lines []string
 		criteria[i] = parseCustomCriterion(line)
 	}
 
-	signupIndexMap := make(map[string]int, len(contract.Order))
-	for idx, id := range contract.Order {
-		signupIndexMap[id] = idx
-	}
+	signupIndexMap := buildSignupIndexMap(contract, unselected...)
 
 	items := make([]boosterEvalData, len(unselected))
 	for i, userID := range unselected {
@@ -2185,6 +2201,7 @@ func extractBoostOrderTableData(contract *Contract, lines []string) (*boostOrder
 
 	tableRows := make([]TableImageRow, 0, len(sortedIDs))
 	boosters := make([]AMQPBoosterOrderEntry, 0, len(sortedIDs))
+	signupIndexMap := buildSignupIndexMap(contract, sortedIDs...)
 
 	for idx, userID := range sortedIDs {
 		b := contract.Boosters[userID]
@@ -2202,22 +2219,7 @@ func extractBoostOrderTableData(contract *Contract, lines []string) (*boostOrder
 			name = userID
 		}
 
-		signupIdx := 0
-		if len(contract.OriginalOrder) > 0 {
-			for i, id := range contract.OriginalOrder {
-				if id == userID {
-					signupIdx = i
-					break
-				}
-			}
-		} else {
-			for i, id := range contract.Order {
-				if id == userID {
-					signupIdx = i
-					break
-				}
-			}
-		}
+		signupIdx := signupIndexMap[userID]
 
 		posStr := fmt.Sprintf("%d", idx+1)
 		cells := []TableImageCell{
@@ -2734,10 +2736,15 @@ func criterionShortName(c customCriterion) string {
 
 		target := "Role"
 		switch c.targetRole {
+		case roleConditionSIAB:
+			target = "SiaB"
 		case roleConditionMain:
 			target = "Main"
 		case roleConditionHelper:
 			target = "Helper"
+		}
+		if c.negateRole && target != "Role" {
+			target = "Not " + target
 		}
 
 		if thenName != "" && elseName != "" {

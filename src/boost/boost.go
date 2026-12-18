@@ -699,8 +699,6 @@ func AddContractMember(client dc.Client, guildID string, channelID string, opera
 		return errors.New(errorNoContract)
 	}
 
-	isHelper := strings.EqualFold(role, "Helper")
-
 	if mention != "" {
 		userID := normalizeUserIDInput(mention)
 		idx := slices.Index(contract.Order, userID)
@@ -720,7 +718,7 @@ func AddContractMember(client dc.Client, guildID string, channelID string, opera
 			return err
 		}
 		if b != nil && role != "" {
-			b.IsHelper = isHelper
+			applyBoosterRole(b, role, false)
 		}
 
 	}
@@ -768,7 +766,7 @@ func AddContractMember(client dc.Client, guildID string, channelID string, opera
 			return err
 		}
 		if b != nil && role != "" {
-			b.IsHelper = isHelper
+			applyBoosterRole(b, role, false)
 		}
 		for _, loc := range contract.Location {
 			var listStr = "Boost"
@@ -1021,8 +1019,12 @@ func AddFarmerToContract(client dc.Client, contract *Contract, guildID string, c
 		}
 		b.DisableEphemeralLog = farmerstate.GetMiscSettingFlag(userID, "DisableEphemeralLog")
 		b.DisableBoostSchedule = farmerstate.GetMiscSettingFlag(userID, "DisableBoostSchedule")
-		if farmerstate.GetOrderHelper(userID) || (b.Name != "" && b.Name != userID && farmerstate.GetOrderHelper(b.Name)) {
-			b.IsHelper = true
+		stickyRole := farmerstate.GetOrderRole(userID)
+		if stickyRole == "" && b.Name != "" && b.Name != userID {
+			stickyRole = farmerstate.GetOrderRole(b.Name)
+		}
+		if stickyRole != "" {
+			applyBoosterRole(b, stickyRole, false)
 		}
 
 		if contract.State != ContractStateSignup {
@@ -2448,26 +2450,26 @@ func isDeferredSignupOrder(order int) bool {
 }
 
 // insertBoosterInOrder inserts a late-joining booster into contract.Order according to the
-// active boost order (non-helpers before helpers) without displacing the current booster or anyone before them.
+// active boost order (SIAB before Main before Helper) without displacing the current booster or anyone before them.
 func insertBoosterInOrder(contract *Contract, b *Booster) {
 	startIdx := 0
 	if currentIdx := slices.Index(contract.Order, contract.CurrentBoosterUserID); currentIdx >= 0 {
 		startIdx = currentIdx + 1
 	}
 
-	bHelper := isBoosterHelper(b)
+	bPrio := getBoosterRolePriority(b)
 	insertIdx := len(contract.Order)
 	for i := startIdx; i < len(contract.Order); i++ {
 		existing := contract.Boosters[contract.Order[i]]
 		if existing == nil {
 			continue
 		}
-		eHelper := isBoosterHelper(existing)
-		if !bHelper && eHelper {
+		ePrio := getBoosterRolePriority(existing)
+		if bPrio < ePrio {
 			insertIdx = i
 			break
 		}
-		if bHelper == eHelper && boosterOutranks(contract.BoostOrder, b, existing) {
+		if bPrio == ePrio && boosterOutranks(contract.BoostOrder, b, existing) {
 			insertIdx = i
 			break
 		}
@@ -2476,8 +2478,79 @@ func insertBoosterInOrder(contract *Contract, b *Booster) {
 	contract.Order = slices.Insert(contract.Order, insertIdx, b.UserID)
 }
 
+// compareBoosterSignup compares two boosters by their join timestamp (Register),
+// falling back to their baseline indices if either timestamp is unset or equal.
+// Returns < 0 if a joined before b, > 0 if a joined after b, 0 if equal.
+func compareBoosterSignup(a, b *Booster, idxA, idxB int) int {
+	if a != nil && b != nil && !a.Register.IsZero() && !b.Register.IsZero() {
+		if a.Register.Before(b.Register) {
+			return -1
+		}
+		if a.Register.After(b.Register) {
+			return 1
+		}
+	}
+	if idxA < idxB {
+		return -1
+	}
+	if idxA > idxB {
+		return 1
+	}
+	return 0
+}
+
+// buildSignupIndexMap assigns each booster a 0-based signup rank ordered by
+// Booster.Register timestamp (falling back to contract.OriginalOrder / contract.Order position
+// when timestamps are unset or equal).
+func buildSignupIndexMap(contract *Contract, extraIDs ...string) map[string]int {
+	basePos := make(map[string]int)
+	var ids []string
+	addID := func(id string) {
+		if _, exists := basePos[id]; !exists {
+			basePos[id] = len(ids)
+			ids = append(ids, id)
+		}
+	}
+	if contract != nil {
+		for _, id := range contract.OriginalOrder {
+			addID(id)
+		}
+		for _, id := range contract.Order {
+			addID(id)
+		}
+	}
+	for _, id := range extraIDs {
+		addID(id)
+	}
+
+	sort.SliceStable(ids, func(i, j int) bool {
+		var bI, bJ *Booster
+		if contract != nil {
+			bI = contract.Boosters[ids[i]]
+			bJ = contract.Boosters[ids[j]]
+		}
+		return compareBoosterSignup(bI, bJ, basePos[ids[i]], basePos[ids[j]]) < 0
+	})
+
+	rank := make(map[string]int, len(ids))
+	for idx, id := range ids {
+		rank[id] = idx
+	}
+	return rank
+}
+
 func boosterOutranks(order int, b, existing *Booster) bool {
 	switch order {
+	case ContractOrderSignup:
+		if b != nil && existing != nil && !b.Register.IsZero() && !existing.Register.IsZero() {
+			return b.Register.Before(existing.Register)
+		}
+		return false
+	case ContractOrderReverse:
+		if b != nil && existing != nil && !b.Register.IsZero() && !existing.Register.IsZero() {
+			return b.Register.After(existing.Register)
+		}
+		return false
 	case ContractOrderELR:
 		return b.ArtifactSet.LayRate > existing.ArtifactSet.LayRate
 	case ContractOrderTokenAsk:
@@ -2498,52 +2571,55 @@ func reorderBoosters(contract *Contract) {
 		te   float64
 	}
 
+	signupRank := buildSignupIndexMap(contract)
+
 	switch contract.BoostOrder {
 	case ContractOrderSignup:
-		// Join Order: Mains first, then Helpers
-		var mains []string
-		var helpers []string
-		for _, name := range contract.Order {
-			b := contract.Boosters[name]
-			if isBoosterHelper(b) {
-				helpers = append(helpers, name)
-			} else {
-				mains = append(mains, name)
+		// Join Order: SIAB first, then Mains, then Helpers (each ordered by join timestamp)
+		sort.SliceStable(contract.Order, func(i, j int) bool {
+			idI, idJ := contract.Order[i], contract.Order[j]
+			pI := getBoosterRolePriority(contract.Boosters[idI])
+			pJ := getBoosterRolePriority(contract.Boosters[idJ])
+			if pI != pJ {
+				return pI < pJ
 			}
-		}
-		contract.Order = append(mains, helpers...)
+			return signupRank[idI] < signupRank[idJ]
+		})
 	case ContractOrderReverse:
-		// Reverse Order: Mains first (reversed), then Helpers (reversed)
-		var mains []string
-		var helpers []string
-		for i := len(contract.Order) - 1; i >= 0; i-- {
-			name := contract.Order[i]
-			b := contract.Boosters[name]
-			if isBoosterHelper(b) {
-				helpers = append(helpers, name)
-			} else {
-				mains = append(mains, name)
+		// Reverse Order: SIAB first (reversed), then Mains (reversed), then Helpers (reversed)
+		sort.SliceStable(contract.Order, func(i, j int) bool {
+			idI, idJ := contract.Order[i], contract.Order[j]
+			pI := getBoosterRolePriority(contract.Boosters[idI])
+			pJ := getBoosterRolePriority(contract.Boosters[idJ])
+			if pI != pJ {
+				return pI < pJ
 			}
-		}
-		contract.Order = append(mains, helpers...)
+			return signupRank[idI] > signupRank[idJ]
+		})
 	case ContractOrderRandom:
+		var siabs []string
 		var mains []string
 		var helpers []string
 		for _, name := range contract.Order {
-			b := contract.Boosters[name]
-			if isBoosterHelper(b) {
+			switch getBoosterRolePriority(contract.Boosters[name]) {
+			case RolePrioritySIAB:
+				siabs = append(siabs, name)
+			case RolePriorityHelper:
 				helpers = append(helpers, name)
-			} else {
+			default:
 				mains = append(mains, name)
 			}
 		}
+		rand.Shuffle(len(siabs), func(i, j int) {
+			siabs[i], siabs[j] = siabs[j], siabs[i]
+		})
 		rand.Shuffle(len(mains), func(i, j int) {
 			mains[i], mains[j] = mains[j], mains[i]
 		})
 		rand.Shuffle(len(helpers), func(i, j int) {
 			helpers[i], helpers[j] = helpers[j], helpers[i]
 		})
-		contract.Order = append(mains, helpers...)
+		contract.Order = append(append(siabs, mains...), helpers...)
 	case ContractOrderELR:
 		type ELRPair struct {
 			Name string
@@ -2559,12 +2635,15 @@ func reorderBoosters(contract *Contract) {
 		}
 
 		sort.SliceStable(elrPairs, func(i, j int) bool {
-			hI := isBoosterHelper(contract.Boosters[elrPairs[i].Name])
-			hJ := isBoosterHelper(contract.Boosters[elrPairs[j].Name])
-			if hI != hJ {
-				return !hI
+			pI := getBoosterRolePriority(contract.Boosters[elrPairs[i].Name])
+			pJ := getBoosterRolePriority(contract.Boosters[elrPairs[j].Name])
+			if pI != pJ {
+				return pI < pJ
 			}
-			return elrPairs[i].ELR > elrPairs[j].ELR
+			if elrPairs[i].ELR != elrPairs[j].ELR {
+				return elrPairs[i].ELR > elrPairs[j].ELR
+			}
+			return signupRank[elrPairs[i].Name] < signupRank[elrPairs[j].Name]
 		})
 
 		var orderedNames []string
@@ -2588,12 +2667,15 @@ func reorderBoosters(contract *Contract) {
 		}
 
 		sort.SliceStable(tokenPairs, func(i, j int) bool {
-			hI := isBoosterHelper(contract.Boosters[tokenPairs[i].Name])
-			hJ := isBoosterHelper(contract.Boosters[tokenPairs[j].Name])
-			if hI != hJ {
-				return !hI
+			pI := getBoosterRolePriority(contract.Boosters[tokenPairs[i].Name])
+			pJ := getBoosterRolePriority(contract.Boosters[tokenPairs[j].Name])
+			if pI != pJ {
+				return pI < pJ
 			}
-			return tokenPairs[i].Ask < tokenPairs[j].Ask
+			if tokenPairs[i].Ask != tokenPairs[j].Ask {
+				return tokenPairs[i].Ask < tokenPairs[j].Ask
+			}
+			return signupRank[tokenPairs[i].Name] < signupRank[tokenPairs[j].Name]
 		})
 
 		var orderedNames []string
@@ -2677,13 +2759,16 @@ func reorderBoosters(contract *Contract) {
 			//	return tvalPairs[i].tokenWant > tvalPairs[j].tokenWant
 			//}
 
-			hI := isBoosterHelper(contract.Boosters[tvalPairs[i].name])
-			hJ := isBoosterHelper(contract.Boosters[tvalPairs[j].name])
-			if hI != hJ {
-				return !hI
+			pI := getBoosterRolePriority(contract.Boosters[tvalPairs[i].name])
+			pJ := getBoosterRolePriority(contract.Boosters[tvalPairs[j].name])
+			if pI != pJ {
+				return pI < pJ
 			}
 
-			return tvalPairs[i].val > tvalPairs[j].val
+			if tvalPairs[i].val != tvalPairs[j].val {
+				return tvalPairs[i].val > tvalPairs[j].val
+			}
+			return signupRank[tvalPairs[i].name] < signupRank[tvalPairs[j].name]
 		})
 
 		newBoostPosition := len(orderedNames)
@@ -2731,12 +2816,15 @@ func reorderBoosters(contract *Contract) {
 		}
 
 		sort.SliceStable(pairs, func(i, j int) bool {
-			hI := isBoosterHelper(contract.Boosters[pairs[i].name])
-			hJ := isBoosterHelper(contract.Boosters[pairs[j].name])
-			if hI != hJ {
-				return !hI
+			pI := getBoosterRolePriority(contract.Boosters[pairs[i].name])
+			pJ := getBoosterRolePriority(contract.Boosters[pairs[j].name])
+			if pI != pJ {
+				return pI < pJ
 			}
-			return pairs[i].te > pairs[j].te
+			if pairs[i].te != pairs[j].te {
+				return pairs[i].te > pairs[j].te
+			}
+			return signupRank[pairs[i].name] < signupRank[pairs[j].name]
 		})
 
 		for i := range pairs {
@@ -2778,10 +2866,10 @@ func reorderBoosters(contract *Contract) {
 		}
 
 		sort.SliceStable(pairs, func(i, j int) bool {
-			hI := isBoosterHelper(contract.Boosters[pairs[i].name])
-			hJ := isBoosterHelper(contract.Boosters[pairs[j].name])
-			if hI != hJ {
-				return !hI
+			pI := getBoosterRolePriority(contract.Boosters[pairs[i].name])
+			pJ := getBoosterRolePriority(contract.Boosters[pairs[j].name])
+			if pI != pJ {
+				return pI < pJ
 			}
 			if pairs[i].ihr != pairs[j].ihr {
 				return pairs[i].ihr > pairs[j].ihr
@@ -2792,7 +2880,10 @@ func reorderBoosters(contract *Contract) {
 			if pairs[i].delivRate != pairs[j].delivRate {
 				return pairs[i].delivRate > pairs[j].delivRate
 			}
-			return pairs[i].te > pairs[j].te
+			if pairs[i].te != pairs[j].te {
+				return pairs[i].te > pairs[j].te
+			}
+			return signupRank[pairs[i].name] < signupRank[pairs[j].name]
 		})
 
 		for i := range pairs {

@@ -966,11 +966,14 @@ func renderBoostHelperFromStatus(sess *boostHelperSession, coopStatus *ei.Contra
 				if tb.TokensWanted > 0 {
 					b.TokensWanted = tb.TokensWanted
 				}
+				b.Register = tb.Register
 				b.BoostState = tb.BoostState
 				b.EndTime = tb.EndTime
 				b.IHRRate = tb.IHRRate
 				b.TECount = tb.TECount
 				b.IsAlt = tb.IsAlt
+				b.IsHelper = tb.IsHelper
+				b.BoostRole = tb.BoostRole
 				b.ArtifactSet = cloneBoosterArtifactSet(tb.ArtifactSet)
 			}
 			tracked.mutex.Unlock()
@@ -1352,12 +1355,15 @@ func buildRemainingCoopBoostEstimatesText(
 					}
 					bCopy := &Booster{
 						UserID:       tb.UserID,
+						Register:     tb.Register,
 						Name:         tb.DisplayName(),
 						Nick:         tb.DisplayName(),
 						TokensWanted: tw,
 						IHRRate:      tb.IHRRate,
 						TECount:      tb.TECount,
 						IsAlt:        tb.IsAlt,
+						IsHelper:     tb.IsHelper,
+						BoostRole:    tb.BoostRole,
 						ArtifactSet:  cloneBoosterArtifactSet(tb.ArtifactSet),
 					}
 					missingBoosters = append(missingBoosters, missingTrackedBooster{
