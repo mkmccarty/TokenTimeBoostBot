@@ -59,20 +59,15 @@ func TestGetSlashJoinContractCommand_RoleOption(t *testing.T) {
 		t.Error("expected 'role' option to be optional (Required == false)")
 	}
 
-	if len(roleOpt.Choices) != 2 {
-		t.Fatalf("expected 2 choices for role option, got %d", len(roleOpt.Choices))
+	wantChoices := []string{BoostRoleSIAB, BoostRoleMain, BoostRoleHelper}
+	if len(roleOpt.Choices) != len(wantChoices) {
+		t.Fatalf("expected %d choices for role option, got %d", len(wantChoices), len(roleOpt.Choices))
 	}
 
-	choiceMap := make(map[string]string)
-	for _, c := range roleOpt.Choices {
-		choiceMap[c.Name] = c.Value
-	}
-
-	if val, ok := choiceMap["Main"]; !ok || val != "Main" {
-		t.Errorf("expected Choice Main -> Main, got %v", choiceMap["Main"])
-	}
-	if val, ok := choiceMap["Helper"]; !ok || val != "Helper" {
-		t.Errorf("expected Choice Helper -> Helper, got %v", choiceMap["Helper"])
+	for i, want := range wantChoices {
+		if roleOpt.Choices[i].Name != want || roleOpt.Choices[i].Value != want {
+			t.Errorf("expected choice[%d] = (%q, %q), got (%q, %q)", i, want, want, roleOpt.Choices[i].Name, roleOpt.Choices[i].Value)
+		}
 	}
 }
 

@@ -929,6 +929,11 @@ func TestCustomOrderRolePriority(t *testing.T) {
 					Artifacts: []ei.Artifact{{Type: "Gusset", Quality: "T4L"}},
 				},
 			},
+			"siabRoleUser": {
+				UserID:    "siabRoleUser",
+				BoostRole: BoostRoleSIAB,
+				IHRRate:   500,
+			},
 			"siabUser": {
 				UserID:  "siabUser",
 				IHRRate: 1000,
@@ -938,8 +943,9 @@ func TestCustomOrderRolePriority(t *testing.T) {
 			},
 		},
 	}
+	contract.Order = append(contract.Order, "siabRoleUser")
 
-	// 1. Verify Role strings (only Main or Helper)
+	// 1. Verify Role strings (SIAB, Main, or Helper)
 	regStr, regColor := getBoosterRoleString(contract.Boosters["regularUser"])
 	if regStr != "Main" || regColor != "green" {
 		t.Errorf("expected Main role, got %s / %s", regStr, regColor)
@@ -953,26 +959,42 @@ func TestCustomOrderRolePriority(t *testing.T) {
 	if helperStr != "Helper" || helperColor != "red" {
 		t.Errorf("expected Helper role, got %s / %s", helperStr, helperColor)
 	}
+	// Having a SIAB artifact alone does not assign the SIAB role; role must be set explicitly
 	siabStr, siabColor := getBoosterRoleString(contract.Boosters["siabUser"])
 	if siabStr != "Main" || siabColor != "green" {
-		t.Errorf("expected Main role for siabUser, got %s / %s", siabStr, siabColor)
+		t.Errorf("expected Main role for siabUser without BoostRole=SIAB, got %s / %s", siabStr, siabColor)
+	}
+	siabRoleStr, siabRoleColor := getBoosterRoleString(contract.Boosters["siabRoleUser"])
+	if siabRoleStr != "SIAB" || siabRoleColor != "blue" {
+		t.Errorf("expected SIAB role for siabRoleUser, got %s / %s", siabRoleStr, siabRoleColor)
 	}
 
-	// 2. Verify sort order: Mains first, Helper last
+	// 2. Verify sort order: SIAB first, Mains second, Helper last
 	lines := []string{"<ROLE"}
 	sorted := sortCustomRemaining(contract, contract.Order, lines, false)
+	if sorted[0] != "siabRoleUser" {
+		t.Fatalf("expected siabRoleUser (SIAB) to be first, got order %v", sorted)
+	}
 	if sorted[len(sorted)-1] != "helperUser" {
 		t.Fatalf("expected helperUser (Helper) to be last, got order %v", sorted)
 	}
 
-	// >ROLE puts Helper first
+	// >ROLE puts Helper first and SIAB last
 	linesReverse := []string{">ROLE"}
 	sortedReverse := sortCustomRemaining(contract, contract.Order, linesReverse, false)
-	if sortedReverse[0] != "helperUser" {
-		t.Fatalf("expected helperUser (Helper) to be first with >ROLE, got order %v", sortedReverse)
+	if sortedReverse[0] != "helperUser" || sortedReverse[len(sortedReverse)-1] != "siabRoleUser" {
+		t.Fatalf("expected helperUser first and siabRoleUser last with >ROLE, got order %v", sortedReverse)
 	}
 
-	// 3. Verify IF MAIN and IF HELPER conditions
+	// 3. Verify IF SIAB, IF MAIN, IF HELPER, and IF NOT HELPER conditions
+	siabCrit := parseCustomCriterion("IF SIAB <IHR ELSE >TOKENS")
+	if !siabCrit.matchesRole(contract.Boosters["siabRoleUser"]) {
+		t.Errorf("expected siabRoleUser to match IF SIAB")
+	}
+	if siabCrit.matchesRole(contract.Boosters["regularUser"]) {
+		t.Errorf("did not expect regularUser to match IF SIAB")
+	}
+
 	mainCrit := parseCustomCriterion("IF MAIN <IHR ELSE >TOKENS")
 	if !mainCrit.matchesRole(contract.Boosters["regularUser"]) {
 		t.Errorf("expected regularUser to match IF MAIN")
@@ -982,6 +1004,9 @@ func TestCustomOrderRolePriority(t *testing.T) {
 	}
 	if !mainCrit.matchesRole(contract.Boosters["siabUser"]) {
 		t.Errorf("expected siabUser to match IF MAIN")
+	}
+	if mainCrit.matchesRole(contract.Boosters["siabRoleUser"]) {
+		t.Errorf("did not expect siabRoleUser to match IF MAIN")
 	}
 	if mainCrit.matchesRole(contract.Boosters["helperUser"]) {
 		t.Errorf("did not expect helperUser to match IF MAIN")
@@ -996,6 +1021,14 @@ func TestCustomOrderRolePriority(t *testing.T) {
 	}
 	if helperCrit.matchesRole(contract.Boosters["regularUser"]) {
 		t.Errorf("did not expect regularUser to match IF HELPER")
+	}
+
+	notHelperCrit := parseCustomCriterion("IF NOT HELPER <IHR ELSE >TOKENS")
+	if !notHelperCrit.matchesRole(contract.Boosters["siabRoleUser"]) || !notHelperCrit.matchesRole(contract.Boosters["regularUser"]) {
+		t.Errorf("expected SIAB and Main to match IF NOT HELPER")
+	}
+	if notHelperCrit.matchesRole(contract.Boosters["helperUser"]) {
+		t.Errorf("did not expect helperUser to match IF NOT HELPER")
 	}
 }
 
@@ -1549,12 +1582,22 @@ func TestParseCustomCriterion_ConditionalsCaseInsensitive(t *testing.T) {
 	tests := []struct {
 		input      string
 		targetRole customRoleCondition
+		negateRole bool
 		thenType   CustomCriterionType
 		thenAsc    bool
 		hasElse    bool
 		elseType   CustomCriterionType
 		elseAsc    bool
 	}{
+		{
+			input:      "if role == siab then ihr else te",
+			targetRole: roleConditionSIAB,
+			thenType:   CritIHR,
+			thenAsc:    false,
+			hasElse:    true,
+			elseType:   CritTE,
+			elseAsc:    false,
+		},
 		{
 			input:      "if role == main then ihr else te",
 			targetRole: roleConditionMain,
@@ -1575,7 +1618,8 @@ func TestParseCustomCriterion_ConditionalsCaseInsensitive(t *testing.T) {
 		},
 		{
 			input:      "if role != helper then ihr[6%] else >tokens",
-			targetRole: roleConditionMain,
+			targetRole: roleConditionHelper,
+			negateRole: true,
 			thenType:   CritIHR,
 			thenAsc:    false,
 			hasElse:    true,
@@ -1584,7 +1628,8 @@ func TestParseCustomCriterion_ConditionalsCaseInsensitive(t *testing.T) {
 		},
 		{
 			input:      "if not helper then ihr else te",
-			targetRole: roleConditionMain,
+			targetRole: roleConditionHelper,
+			negateRole: true,
 			thenType:   CritIHR,
 			thenAsc:    false,
 			hasElse:    true,
@@ -1610,6 +1655,9 @@ func TestParseCustomCriterion_ConditionalsCaseInsensitive(t *testing.T) {
 			}
 			if crit.targetRole != tt.targetRole {
 				t.Errorf("parseCustomCriterion(%q) targetRole = %v, want %v", tt.input, crit.targetRole, tt.targetRole)
+			}
+			if crit.negateRole != tt.negateRole {
+				t.Errorf("parseCustomCriterion(%q) negateRole = %v, want %v", tt.input, crit.negateRole, tt.negateRole)
 			}
 			if crit.thenCrit == nil || crit.thenCrit.critType != tt.thenType {
 				t.Errorf("parseCustomCriterion(%q) thenCrit type = %v, want %v", tt.input, crit.thenCrit.critType, tt.thenType)

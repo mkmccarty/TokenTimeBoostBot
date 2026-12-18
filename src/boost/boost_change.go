@@ -54,8 +54,9 @@ func GetSlashJoinContractCommand(cmd string) *dc.Command {
 			Name:        "role",
 			Description: "Role of farmer in boost order. Default is Main.",
 			Choices: []dc.Choice[string]{
-				{Name: "Main", Value: "Main"},
-				{Name: "Helper", Value: "Helper"},
+				{Name: "SIAB", Value: BoostRoleSIAB},
+				{Name: "Main", Value: BoostRoleMain},
+				{Name: "Helper", Value: BoostRoleHelper},
 			},
 		},
 		dc.BoolOption{

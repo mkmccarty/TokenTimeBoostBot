@@ -10,60 +10,127 @@ import (
 	"github.com/mkmccarty/TokenTimeBoostBot/src/farmerstate"
 )
 
-// GetSlashBoostOrderHelpersCommand returns the definition of the /boost-order-helpers command.
-func GetSlashBoostOrderHelpersCommand(cmd string) *dc.Command {
-	command := guildOnlyCommand(cmd, "Manage helper status for boost ordering")
+const (
+	BoostRoleSIAB   = "SIAB"
+	BoostRoleMain   = "Main"
+	BoostRoleHelper = "Helper"
+)
+
+// normalizeBoostRole canonicalizes a boost order role string, defaulting to Main.
+func normalizeBoostRole(role string) string {
+	switch strings.ToUpper(strings.TrimSpace(role)) {
+	case "SIAB":
+		return BoostRoleSIAB
+	case "HELPER":
+		return BoostRoleHelper
+	default:
+		return BoostRoleMain
+	}
+}
+
+// getBoosterRole returns the effective boost order role for a booster (SIAB, Main, or Helper).
+func getBoosterRole(b *Booster) string {
+	if b == nil {
+		return BoostRoleMain
+	}
+	switch strings.ToUpper(strings.TrimSpace(b.BoostRole)) {
+	case "SIAB":
+		return BoostRoleSIAB
+	case "HELPER":
+		return BoostRoleHelper
+	case "MAIN":
+		return BoostRoleMain
+	}
+	if b.IsHelper || b.IsAlt {
+		return BoostRoleHelper
+	}
+	return BoostRoleMain
+}
+
+// applyBoosterRole updates a booster's role fields.
+// When syncAlt is true (used by /boost-order-role), IsAlt is kept in sync with Helper status.
+func applyBoosterRole(b *Booster, role string, syncAlt bool) {
+	if b == nil {
+		return
+	}
+	norm := normalizeBoostRole(role)
+	switch norm {
+	case BoostRoleSIAB:
+		b.BoostRole = BoostRoleSIAB
+		b.IsHelper = false
+		if syncAlt {
+			b.IsAlt = false
+		}
+	case BoostRoleHelper:
+		b.BoostRole = BoostRoleHelper
+		b.IsHelper = true
+		if syncAlt {
+			b.IsAlt = true
+		}
+	default:
+		b.BoostRole = ""
+		b.IsHelper = false
+		if syncAlt {
+			b.IsAlt = false
+		}
+	}
+}
+
+// GetSlashBoostOrderRoleCommand returns the definition of the /boost-order-role command.
+func GetSlashBoostOrderRoleCommand(cmd string) *dc.Command {
+	command := guildOnlyCommand(cmd, "Manage boost order roles (SIAB, Main, Helper) for farmers")
 	command.Options = []dc.Option{
 		dc.SubCommand{
 			Name:        "set",
-			Description: "Designate one or more farmers as helpers in this contract",
+			Description: "Set boost order role for one or more farmers in this contract",
 			Options: []dc.Option{
 				dc.StringOption{
+					Name:        "role",
+					Description: "Role of farmer in boost order (SIAB, Main, or Helper)",
+					Required:    true,
+					Choices: []dc.Choice[string]{
+						{Name: "SIAB", Value: BoostRoleSIAB},
+						{Name: "Main", Value: BoostRoleMain},
+						{Name: "Helper", Value: BoostRoleHelper},
+					},
+				},
+				dc.StringOption{
 					Name:        "farmers",
-					Description: "List, mentions, or boost numbers of farmers to mark as helpers (leave blank for yourself)",
+					Description: "List, mentions, or boost numbers of farmers (leave blank for yourself)",
 					Required:    false,
 				},
 				dc.BoolOption{
 					Name:        "sticky",
-					Description: "Make helper setting sticky for future contract joins",
+					Description: "Make role setting sticky for future contract joins",
 					Required:    false,
-				},
-				dc.StringOption{
-					Name:        "role",
-					Description: "Role of farmer in boost order. Default is Helper.",
-					Required:    false,
-					Choices: []dc.Choice[string]{
-						{Name: "Helper", Value: "Helper"},
-						{Name: "Main", Value: "Main"},
-					},
 				},
 			},
 		},
 		dc.SubCommand{
 			Name:        "clear",
-			Description: "Remove helper designation from one or more farmers, or 'all'",
+			Description: "Reset boost order role to Main for one or more farmers, or 'all'",
 			Options: []dc.Option{
 				dc.StringOption{
 					Name:        "farmers",
-					Description: "Farmers to remove helper status from, 'all', or leave blank for yourself and alts",
+					Description: "Farmers to reset to Main, 'all', or leave blank for yourself and alts",
 					Required:    false,
 				},
 				dc.BoolOption{
 					Name:        "sticky",
-					Description: "Remove sticky helper setting for future contract joins",
+					Description: "Remove sticky role setting for future contract joins",
 					Required:    false,
 				},
 			},
 		},
 		dc.SubCommand{
 			Name:        "list",
-			Description: "List current helper designations in this contract",
+			Description: "List current boost order roles in this contract",
 		},
 	}
 	return &command
 }
 
-// canManageBooster returns true if callerID is authorized to manage targetID's helper status.
+// canManageBooster returns true if callerID is authorized to manage targetID's boost order role.
 func canManageBooster(client dc.Client, contract *Contract, callerID string, targetID string) bool {
 	if creatorOfContract(client, contract, callerID) {
 		return true
@@ -80,8 +147,8 @@ func canManageBooster(client dc.Client, contract *Contract, callerID string, tar
 	return false
 }
 
-// HandleBoostOrderHelpersCommand handles the /boost-order-helpers command.
-func HandleBoostOrderHelpersCommand(client dc.Client, e *dc.CommandEvent) {
+// HandleBoostOrderRoleCommand handles the /boost-order-role command.
+func HandleBoostOrderRoleCommand(client dc.Client, e *dc.CommandEvent) {
 	if e.GuildID() == "" {
 		_ = e.Respond(dc.Message{
 			Content:   "This command can only be run in a server.",
@@ -112,11 +179,8 @@ func HandleBoostOrderHelpersCommand(client dc.Client, e *dc.CommandEvent) {
 		farmersInput, _ := e.OptString("farmers")
 		farmersInput = strings.TrimSpace(farmersInput)
 		sticky, _ := e.OptBool("sticky")
-		roleOpt, hasRole := e.OptString("role")
-		isHelper := true
-		if hasRole && strings.EqualFold(roleOpt, "Main") {
-			isHelper = false
-		}
+		roleOpt, _ := e.OptString("role")
+		role := normalizeBoostRole(roleOpt)
 
 		var matchedIDs []string
 		var notFound []string
@@ -127,7 +191,7 @@ func HandleBoostOrderHelpersCommand(client dc.Client, e *dc.CommandEvent) {
 			} else {
 				if isCoord {
 					_ = e.Respond(dc.Message{
-						Content:   "Please specify one or more farmers to mark as helpers.",
+						Content:   "Please specify one or more farmers to set a role for.",
 						Ephemeral: true,
 					})
 				} else {
@@ -152,7 +216,7 @@ func HandleBoostOrderHelpersCommand(client dc.Client, e *dc.CommandEvent) {
 
 		if len(matchedIDs) == 0 {
 			_ = e.Respond(dc.Message{
-				Content:   "No farmers specified to mark as helpers.",
+				Content:   "No farmers specified to set a role for.",
 				Ephemeral: true,
 			})
 			return
@@ -162,7 +226,7 @@ func HandleBoostOrderHelpersCommand(client dc.Client, e *dc.CommandEvent) {
 			for _, targetID := range matchedIDs {
 				if !canManageBooster(client, contract, userID, targetID) {
 					_ = e.Respond(dc.Message{
-						Content:   "Only contract coordinators or channel admins can manage helper status for other farmers.",
+						Content:   "Only contract coordinators or channel admins can manage boost order roles for other farmers.",
 						Ephemeral: true,
 					})
 					return
@@ -174,8 +238,7 @@ func HandleBoostOrderHelpersCommand(client dc.Client, e *dc.CommandEvent) {
 		var assignedNames []string
 		for _, uID := range matchedIDs {
 			if b := contract.Boosters[uID]; b != nil {
-				b.IsHelper = isHelper
-				b.IsAlt = isHelper
+				applyBoosterRole(b, role, true)
 				name := b.Nick
 				if name == "" {
 					name = b.Name
@@ -194,28 +257,30 @@ func HandleBoostOrderHelpersCommand(client dc.Client, e *dc.CommandEvent) {
 
 		if sticky {
 			for _, uID := range matchedIDs {
-				farmerstate.SetOrderHelper(uID, isHelper)
+				farmerstate.SetOrderRole(uID, role)
 			}
 		}
 
 		var msg string
-		if isHelper {
+		switch role {
+		case BoostRoleSIAB:
+			msg = fmt.Sprintf("✅ Designated as **SIAB** for boost ordering: **%s**", strings.Join(assignedNames, ", "))
+			if sticky {
+				msg += "\n-# Saved as sticky SIAB for future contracts."
+			}
+		case BoostRoleHelper:
 			if len(assignedNames) == 1 {
-				msg = fmt.Sprintf("✅ Designated as helper for boost ordering: **%s**", assignedNames[0])
+				msg = fmt.Sprintf("✅ Designated as **Helper** for boost ordering: **%s**", assignedNames[0])
 			} else {
-				msg = fmt.Sprintf("✅ Designated as helpers for boost ordering: **%s**", strings.Join(assignedNames, ", "))
+				msg = fmt.Sprintf("✅ Designated as **Helpers** for boost ordering: **%s**", strings.Join(assignedNames, ", "))
 			}
 			if sticky {
-				msg += "\n-# Saved as sticky helper for future contracts."
+				msg += "\n-# Saved as sticky Helper for future contracts."
 			}
-		} else {
-			if len(assignedNames) == 1 {
-				msg = fmt.Sprintf("✅ Designated as Main for boost ordering: **%s**", assignedNames[0])
-			} else {
-				msg = fmt.Sprintf("✅ Designated as Main for boost ordering: **%s**", strings.Join(assignedNames, ", "))
-			}
+		default:
+			msg = fmt.Sprintf("✅ Designated as **Main** for boost ordering: **%s**", strings.Join(assignedNames, ", "))
 			if sticky {
-				msg += "\n-# Removed sticky helper setting for future contracts."
+				msg += "\n-# Removed sticky role setting for future contracts."
 			}
 		}
 		if len(notFound) > 0 {
@@ -244,7 +309,7 @@ func HandleBoostOrderHelpersCommand(client dc.Client, e *dc.CommandEvent) {
 			} else {
 				if isCoord {
 					_ = e.Respond(dc.Message{
-						Content:   "Please specify one or more farmers to remove helper status from, or 'all'.",
+						Content:   "Please specify one or more farmers to reset to Main, or 'all'.",
 						Ephemeral: true,
 					})
 				} else {
@@ -258,7 +323,7 @@ func HandleBoostOrderHelpersCommand(client dc.Client, e *dc.CommandEvent) {
 		case "all":
 			if !isCoord {
 				_ = e.Respond(dc.Message{
-					Content:   "Only contract coordinators or channel admins can clear all helpers.",
+					Content:   "Only contract coordinators or channel admins can clear all boost order roles.",
 					Ephemeral: true,
 				})
 				return
@@ -284,7 +349,7 @@ func HandleBoostOrderHelpersCommand(client dc.Client, e *dc.CommandEvent) {
 				for _, targetID := range matchedIDs {
 					if !canManageBooster(client, contract, userID, targetID) {
 						_ = e.Respond(dc.Message{
-							Content:   "Only contract coordinators or channel admins can manage helper status for other farmers.",
+							Content:   "Only contract coordinators or channel admins can manage boost order roles for other farmers.",
 							Ephemeral: true,
 						})
 						return
@@ -298,9 +363,8 @@ func HandleBoostOrderHelpersCommand(client dc.Client, e *dc.CommandEvent) {
 		var clearedIDs []string
 		if isAll {
 			for uID, b := range contract.Boosters {
-				if b.IsHelper || b.IsAlt {
-					b.IsHelper = false
-					b.IsAlt = false
+				if getBoosterRole(b) != BoostRoleMain {
+					applyBoosterRole(b, BoostRoleMain, true)
 					name := b.Nick
 					if name == "" {
 						name = b.Name
@@ -315,9 +379,8 @@ func HandleBoostOrderHelpersCommand(client dc.Client, e *dc.CommandEvent) {
 		} else {
 			for _, uID := range matchedIDs {
 				if b := contract.Boosters[uID]; b != nil {
-					if b.IsHelper || b.IsAlt {
-						b.IsHelper = false
-						b.IsAlt = false
+					if getBoosterRole(b) != BoostRoleMain {
+						applyBoosterRole(b, BoostRoleMain, true)
 						name := b.Nick
 						if name == "" {
 							name = b.Name
@@ -335,7 +398,7 @@ func HandleBoostOrderHelpersCommand(client dc.Client, e *dc.CommandEvent) {
 
 		if sticky {
 			for _, uID := range clearedIDs {
-				farmerstate.SetOrderHelper(uID, false)
+				farmerstate.SetOrderRole(uID, BoostRoleMain)
 			}
 		}
 
@@ -343,14 +406,14 @@ func HandleBoostOrderHelpersCommand(client dc.Client, e *dc.CommandEvent) {
 			if sticky && len(matchedIDs) > 0 {
 				clearedSticky := false
 				for _, uID := range matchedIDs {
-					if farmerstate.GetOrderHelper(uID) {
-						farmerstate.SetOrderHelper(uID, false)
+					if farmerstate.GetOrderRole(uID) != "" {
+						farmerstate.SetOrderRole(uID, BoostRoleMain)
 						clearedSticky = true
 					}
 				}
 				if clearedSticky {
 					_ = e.Respond(dc.Message{
-						Content:   "Removed sticky helper setting for future contracts.",
+						Content:   "Removed sticky role setting for future contracts.",
 						Ephemeral: true,
 					})
 					return
@@ -359,18 +422,18 @@ func HandleBoostOrderHelpersCommand(client dc.Client, e *dc.CommandEvent) {
 			if trimmed == "" {
 				if len(matchedIDs) > 1 {
 					_ = e.Respond(dc.Message{
-						Content:   "Neither you nor your linked alts are currently designated as helpers.",
+						Content:   "Neither you nor your linked alts currently have a non-Main role.",
 						Ephemeral: true,
 					})
 				} else {
 					_ = e.Respond(dc.Message{
-						Content:   "You are not currently designated as a helper.",
+						Content:   "You currently have the default Main role.",
 						Ephemeral: true,
 					})
 				}
 			} else {
 				_ = e.Respond(dc.Message{
-					Content:   "No matching helpers to clear.",
+					Content:   "No matching non-Main roles to clear.",
 					Ephemeral: true,
 				})
 			}
@@ -381,9 +444,9 @@ func HandleBoostOrderHelpersCommand(client dc.Client, e *dc.CommandEvent) {
 		saveData(contract.ContractHash)
 		refreshBoostListMessage(client, contract, false)
 
-		msg := fmt.Sprintf("Cleared helper designation for: **%s**", strings.Join(clearedNames, ", "))
+		msg := fmt.Sprintf("Reset boost order role to **Main** for: **%s**", strings.Join(clearedNames, ", "))
 		if sticky {
-			msg += "\n-# Removed sticky helper setting for future contracts."
+			msg += "\n-# Removed sticky role setting for future contracts."
 		}
 		if len(notFound) > 0 {
 			msg += fmt.Sprintf("\n-# Not found in contract: %s", strings.Join(notFound, ", "))
@@ -395,8 +458,9 @@ func HandleBoostOrderHelpersCommand(client dc.Client, e *dc.CommandEvent) {
 
 	case "list":
 		contract.mutex.Lock()
-		var helpers []string
+		var siabs []string
 		var mains []string
+		var helpers []string
 		for _, uID := range contract.Order {
 			b := contract.Boosters[uID]
 			if b == nil {
@@ -409,23 +473,31 @@ func HandleBoostOrderHelpersCommand(client dc.Client, e *dc.CommandEvent) {
 			if name == "" {
 				name = uID
 			}
-			if isBoosterHelper(b) {
+			switch getBoosterRole(b) {
+			case BoostRoleSIAB:
+				siabs = append(siabs, name)
+			case BoostRoleHelper:
 				helpers = append(helpers, name)
-			} else {
+			default:
 				mains = append(mains, name)
 			}
 		}
 		contract.mutex.Unlock()
 
 		var sb strings.Builder
-		sb.WriteString("## 🧑‍🌾 Contract Helper Statuses\n")
+		sb.WriteString("## 🧑‍🌾 Contract Boost Order Roles\n")
+		if len(siabs) > 0 {
+			fmt.Fprintf(&sb, "**SIAB (%d):** %s\n", len(siabs), strings.Join(siabs, ", "))
+		} else {
+			sb.WriteString("**SIAB (0):** None designated\n")
+		}
+		if len(mains) > 0 {
+			fmt.Fprintf(&sb, "**Main (%d):** %s\n", len(mains), strings.Join(mains, ", "))
+		}
 		if len(helpers) > 0 {
 			fmt.Fprintf(&sb, "**Helpers (%d):** %s\n", len(helpers), strings.Join(helpers, ", "))
 		} else {
 			sb.WriteString("**Helpers (0):** None designated\n")
-		}
-		if len(mains) > 0 {
-			fmt.Fprintf(&sb, "**Standard Players (%d):** %s\n", len(mains), strings.Join(mains, ", "))
 		}
 
 		_ = e.Respond(dc.Message{

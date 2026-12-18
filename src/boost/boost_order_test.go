@@ -932,3 +932,68 @@ func TestReorderBoosters_FuzzyIHR_SetAndClearHelper(t *testing.T) {
 		t.Fatalf("expected [u3, u2, u1] after clearing helpers, got %v", contract.Order)
 	}
 }
+
+func TestReorderBoosters_SignupOrderPreservedByTimestamp(t *testing.T) {
+	base := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+	contract := &Contract{
+		State:      ContractStateSignup,
+		BoostOrder: ContractOrderSignup,
+		Order:      []string{"u1", "u2", "u3", "u4"},
+		Boosters: map[string]*Booster{
+			"u1": {UserID: "u1", Nick: "First", Register: base, IHRRate: 1000},
+			"u2": {UserID: "u2", Nick: "Second", Register: base.Add(1 * time.Minute), IHRRate: 4000},
+			"u3": {UserID: "u3", Nick: "Third", Register: base.Add(2 * time.Minute), IHRRate: 2000},
+			"u4": {UserID: "u4", Nick: "Fourth", Register: base.Add(3 * time.Minute), IHRRate: 3000},
+		},
+	}
+
+	// 1. Promote u3 to SIAB and demote u1 to Helper -> [u3, u2, u4, u1]
+	applyBoosterRole(contract.Boosters["u3"], BoostRoleSIAB, true)
+	applyBoosterRole(contract.Boosters["u1"], BoostRoleHelper, true)
+	reorderBoosters(contract)
+	if !slices.Equal(contract.Order, []string{"u3", "u2", "u4", "u1"}) {
+		t.Fatalf("after role change got %v, want [u3 u2 u4 u1]", contract.Order)
+	}
+
+	// 2. Reset u3 and u1 back to Main -> original join order [u1, u2, u3, u4] must be restored
+	applyBoosterRole(contract.Boosters["u3"], BoostRoleMain, true)
+	applyBoosterRole(contract.Boosters["u1"], BoostRoleMain, true)
+	reorderBoosters(contract)
+	if !slices.Equal(contract.Order, []string{"u1", "u2", "u3", "u4"}) {
+		t.Fatalf("after clearing roles got %v, want [u1 u2 u3 u4]", contract.Order)
+	}
+
+	// 3. Re-sort by IHR ([u2, u4, u3, u1]), then switch back to Signup -> [u1, u2, u3, u4]
+	contract.BoostOrder = ContractOrderIHR
+	reorderBoosters(contract)
+	if !slices.Equal(contract.Order, []string{"u2", "u4", "u3", "u1"}) {
+		t.Fatalf("IHR order got %v, want [u2 u4 u3 u1]", contract.Order)
+	}
+
+	contract.BoostOrder = ContractOrderSignup
+	reorderBoosters(contract)
+	if !slices.Equal(contract.Order, []string{"u1", "u2", "u3", "u4"}) {
+		t.Fatalf("restored Signup order got %v, want [u1 u2 u3 u4]", contract.Order)
+	}
+
+	// 4. Reverse order based on join timestamp -> [u4, u3, u2, u1], and re-running Reverse stays [u4, u3, u2, u1]
+	contract.BoostOrder = ContractOrderReverse
+	reorderBoosters(contract)
+	if !slices.Equal(contract.Order, []string{"u4", "u3", "u2", "u1"}) {
+		t.Fatalf("Reverse order got %v, want [u4 u3 u2 u1]", contract.Order)
+	}
+	reorderBoosters(contract)
+	if !slices.Equal(contract.Order, []string{"u4", "u3", "u2", "u1"}) {
+		t.Fatalf("repeated Reverse order got %v, want [u4 u3 u2 u1]", contract.Order)
+	}
+
+	// 5. Custom order SIGNUP and REVERSE respect Register timestamp even when contract.Order is reversed
+	customSignup := sortCustomRemaining(contract, contract.Order, []string{"<ROLE", "SIGNUP"}, false)
+	if !slices.Equal(customSignup, []string{"u1", "u2", "u3", "u4"}) {
+		t.Fatalf("custom SIGNUP got %v, want [u1 u2 u3 u4]", customSignup)
+	}
+	customReverse := sortCustomRemaining(contract, contract.Order, []string{"<ROLE", "REVERSE"}, false)
+	if !slices.Equal(customReverse, []string{"u4", "u3", "u2", "u1"}) {
+		t.Fatalf("custom REVERSE got %v, want [u4 u3 u2 u1]", customReverse)
+	}
+}

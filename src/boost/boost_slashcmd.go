@@ -294,12 +294,8 @@ func HandleJoinCommand(client dc.Client, e *dc.CommandEvent) {
 		}
 	}
 	if opt, ok := e.OptString("role"); ok && opt != "" {
-		role = opt
-		if strings.EqualFold(role, "Helper") {
-			str += " as Helper"
-		} else {
-			str += " as Main"
-		}
+		role = normalizeBoostRole(opt)
+		str += " as " + role
 	}
 	sticky, hasSticky := e.OptBool("sticky")
 	if hasSticky && sticky && role != "" {
@@ -333,7 +329,7 @@ func HandleJoinCommand(client dc.Client, e *dc.CommandEvent) {
 					targetID = normalizeUserIDInput(p.Mention)
 				}
 				if targetID != "" {
-					farmerstate.SetOrderHelper(targetID, strings.EqualFold(role, "Helper"))
+					farmerstate.SetOrderRole(targetID, role)
 				}
 			}
 			var err = AddContractMember(client, e.GuildID(), e.ChannelID(), callerMention(e), p.Mention, p.Guest, orderValue, alreadyBoosted, role)

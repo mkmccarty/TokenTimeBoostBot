@@ -346,3 +346,35 @@ func TestSetOrderHelperAndGetOrderHelper(t *testing.T) {
 		t.Errorf("expected OrderHelper key to be removed from MiscSettingsFlag map")
 	}
 }
+
+func TestSetOrderRoleAndGetOrderRole(t *testing.T) {
+	userID := "userA-order-role-test"
+
+	if got := GetOrderRole(userID); got != "" {
+		t.Errorf("expected default GetOrderRole to be empty, got %q", got)
+	}
+
+	SetOrderRole(userID, "SIAB")
+	if got := GetOrderRole(userID); got != "SIAB" {
+		t.Errorf("expected GetOrderRole to be SIAB, got %q", got)
+	}
+	if GetOrderHelper(userID) {
+		t.Errorf("expected GetOrderHelper to be false when role is SIAB")
+	}
+
+	SetOrderRole(userID, "Helper")
+	if got := GetOrderRole(userID); got != "Helper" {
+		t.Errorf("expected GetOrderRole to be Helper, got %q", got)
+	}
+	if !GetOrderHelper(userID) {
+		t.Errorf("expected GetOrderHelper to be true when role is Helper")
+	}
+
+	SetOrderRole(userID, "Main")
+	if got := GetOrderRole(userID); got != "" {
+		t.Errorf("expected GetOrderRole to be empty after setting Main, got %q", got)
+	}
+	if GetOrderHelper(userID) {
+		t.Errorf("expected GetOrderHelper to be false after setting Main")
+	}
+}

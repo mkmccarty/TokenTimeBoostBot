@@ -936,29 +936,35 @@ func boostOrderSortRemaining(contract *Contract, unselected []string, sortType s
 	sorted := append([]string(nil), unselected...)
 	switch sortType {
 	case "random":
+		var siabs []string
 		var mains []string
 		var helpers []string
 		for _, name := range sorted {
-			b := contract.Boosters[name]
-			if isBoosterHelper(b) {
+			switch getBoosterRolePriority(contract.Boosters[name]) {
+			case RolePrioritySIAB:
+				siabs = append(siabs, name)
+			case RolePriorityHelper:
 				helpers = append(helpers, name)
-			} else {
+			default:
 				mains = append(mains, name)
 			}
 		}
+		rand.Shuffle(len(siabs), func(i, j int) {
+			siabs[i], siabs[j] = siabs[j], siabs[i]
+		})
 		rand.Shuffle(len(mains), func(i, j int) {
 			mains[i], mains[j] = mains[j], mains[i]
 		})
 		rand.Shuffle(len(helpers), func(i, j int) {
 			helpers[i], helpers[j] = helpers[j], helpers[i]
 		})
-		return append(mains, helpers...)
+		return append(append(siabs, mains...), helpers...)
 	case "elr":
 		sort.SliceStable(sorted, func(i, j int) bool {
-			hI := isBoosterHelper(contract.Boosters[sorted[i]])
-			hJ := isBoosterHelper(contract.Boosters[sorted[j]])
-			if hI != hJ {
-				return !hI
+			pI := getBoosterRolePriority(contract.Boosters[sorted[i]])
+			pJ := getBoosterRolePriority(contract.Boosters[sorted[j]])
+			if pI != pJ {
+				return pI < pJ
 			}
 			elrI, elrJ := 0.0, 0.0
 			if b := contract.Boosters[sorted[i]]; b != nil {
@@ -1017,10 +1023,10 @@ func boostOrderSortRemaining(contract *Contract, unselected []string, sortType s
 			}
 		}
 		sort.SliceStable(pairs, func(i, j int) bool {
-			hI := isBoosterHelper(contract.Boosters[pairs[i].name])
-			hJ := isBoosterHelper(contract.Boosters[pairs[j].name])
-			if hI != hJ {
-				return !hI
+			pI := getBoosterRolePriority(contract.Boosters[pairs[i].name])
+			pJ := getBoosterRolePriority(contract.Boosters[pairs[j].name])
+			if pI != pJ {
+				return pI < pJ
 			}
 			if pairs[i].ihr != pairs[j].ihr {
 				return pairs[i].ihr > pairs[j].ihr
@@ -1059,10 +1065,10 @@ func boostOrderSortRemaining(contract *Contract, unselected []string, sortType s
 			pairs[i] = tePair{name: name, te: sortTE}
 		}
 		sort.SliceStable(pairs, func(i, j int) bool {
-			hI := isBoosterHelper(contract.Boosters[pairs[i].name])
-			hJ := isBoosterHelper(contract.Boosters[pairs[j].name])
-			if hI != hJ {
-				return !hI
+			pI := getBoosterRolePriority(contract.Boosters[pairs[i].name])
+			pJ := getBoosterRolePriority(contract.Boosters[pairs[j].name])
+			if pI != pJ {
+				return pI < pJ
 			}
 			return pairs[i].te > pairs[j].te
 		})

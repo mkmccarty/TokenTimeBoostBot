@@ -12,11 +12,11 @@ import (
 	"github.com/mkmccarty/TokenTimeBoostBot/src/farmerstate"
 )
 
-func newHelperCommandEvent(guildID, channelID, userID, subcommand, farmersOpt string, hasFarmers bool) (*dc.CommandEvent, error) {
-	return newHelperCommandEventFull(guildID, channelID, userID, subcommand, farmersOpt, hasFarmers, false, false, "")
+func newRoleCommandEvent(guildID, channelID, userID, subcommand, farmersOpt string, hasFarmers bool, role string) (*dc.CommandEvent, error) {
+	return newRoleCommandEventFull(guildID, channelID, userID, subcommand, farmersOpt, hasFarmers, false, false, role)
 }
 
-func newHelperCommandEventFull(guildID, channelID, userID, subcommand, farmersOpt string, hasFarmers bool, sticky bool, hasSticky bool, role string) (*dc.CommandEvent, error) {
+func newRoleCommandEventFull(guildID, channelID, userID, subcommand, farmersOpt string, hasFarmers bool, sticky bool, hasSticky bool, role string) (*dc.CommandEvent, error) {
 	var opts []string
 	if hasFarmers {
 		opts = append(opts, fmt.Sprintf(`{"name": "farmers", "type": 3, "value": %q}`, farmersOpt))
@@ -48,7 +48,7 @@ func newHelperCommandEventFull(guildID, channelID, userID, subcommand, farmersOp
 		"channel": {"id": %q, "type": 0},
 		"member": {"user": {"id": %q, "username": "testuser", "discriminator": "0"}},
 		"user": {"id": %q, "username": "testuser", "discriminator": "0"},
-		"data": {"id": "1", "name": "boost-order-helpers", "type": 1, "options": %s}
+		"data": {"id": "1", "name": "boost-order-role", "type": 1, "options": %s}
 	}`, guildID, channelID, userID, userID, dataOptions)
 
 	return dc.NewCommandEventFromPayload([]byte(payload))
@@ -89,7 +89,7 @@ func TestCanManageBooster(t *testing.T) {
 	}
 }
 
-func TestHandleBoostOrderHelpers_NonCoordinatorSelfSetAndClear(t *testing.T) {
+func TestHandleBoostOrderRole_NonCoordinatorSelfSetAndClear(t *testing.T) {
 	guildID := "9001"
 	channelID := "8001"
 	client := dctest.New().WithGuild(guildID, "Test Guild")
@@ -116,98 +116,107 @@ func TestHandleBoostOrderHelpers_NonCoordinatorSelfSetAndClear(t *testing.T) {
 		ContractsMutex.Unlock()
 	}()
 
-	// 1. Non-coordinator runs /boost-order-helpers set with no parameters -> marks self as helper
-	e1, err := newHelperCommandEvent(guildID, channelID, "1002", "set", "", false)
+	// 1. Non-coordinator runs /boost-order-role set role:Helper with no farmers -> marks self as helper
+	e1, err := newRoleCommandEvent(guildID, channelID, "1002", "set", "", false, BoostRoleHelper)
 	if err != nil {
 		t.Fatalf("failed to create command event: %v", err)
 	}
-	HandleBoostOrderHelpersCommand(client, e1)
+	HandleBoostOrderRoleCommand(client, e1)
 
-	if !contract.Boosters["1002"].IsAlt {
-		t.Error("expected 1002 to be marked as helper when set is called without arguments")
+	if !contract.Boosters["1002"].IsAlt || getBoosterRole(contract.Boosters["1002"]) != BoostRoleHelper {
+		t.Error("expected 1002 to be marked as helper")
 	}
 
-	// 2. Non-coordinator runs /boost-order-helpers set targeting another user -> rejected, other user remains not alt
-	e2, err := newHelperCommandEvent(guildID, channelID, "1002", "set", "1004", true)
+	// 2. Non-coordinator runs /boost-order-role set targeting another user -> rejected, other user remains Main
+	e2, err := newRoleCommandEvent(guildID, channelID, "1002", "set", "1004", true, BoostRoleHelper)
 	if err != nil {
 		t.Fatalf("failed to create command event: %v", err)
 	}
-	HandleBoostOrderHelpersCommand(client, e2)
+	HandleBoostOrderRoleCommand(client, e2)
 
-	if contract.Boosters["1004"].IsAlt {
-		t.Error("expected 1004 to NOT be marked as helper when set by non-coordinator")
+	if contract.Boosters["1004"].IsAlt || getBoosterRole(contract.Boosters["1004"]) != BoostRoleMain {
+		t.Error("expected 1004 to remain Main when set by non-coordinator")
 	}
 
-	// 3. Non-coordinator runs /boost-order-helpers set targeting their own alt -> succeeds
-	e3, err := newHelperCommandEvent(guildID, channelID, "1002", "set", "1003", true)
+	// 3. Non-coordinator runs /boost-order-role set targeting their own alt -> succeeds
+	e3, err := newRoleCommandEvent(guildID, channelID, "1002", "set", "1003", true, BoostRoleHelper)
 	if err != nil {
 		t.Fatalf("failed to create command event: %v", err)
 	}
-	HandleBoostOrderHelpersCommand(client, e3)
+	HandleBoostOrderRoleCommand(client, e3)
 
-	if !contract.Boosters["1003"].IsAlt {
+	if !contract.Boosters["1003"].IsAlt || getBoosterRole(contract.Boosters["1003"]) != BoostRoleHelper {
 		t.Error("expected 1003 to be marked as helper when set by alt controller")
 	}
 
-	// 4. Non-coordinator runs /boost-order-helpers clear targeting another user -> rejected
-	e4, err := newHelperCommandEvent(guildID, channelID, "1002", "clear", "1004", true)
+	// 4. Non-coordinator runs /boost-order-role clear targeting another user -> rejected
+	e4, err := newRoleCommandEvent(guildID, channelID, "1002", "clear", "1004", true, "")
 	if err != nil {
 		t.Fatalf("failed to create command event: %v", err)
 	}
-	HandleBoostOrderHelpersCommand(client, e4)
+	HandleBoostOrderRoleCommand(client, e4)
 
-	// 5. Non-coordinator runs /boost-order-helpers clear targeting their own alt -> clears alt
-	e5, err := newHelperCommandEvent(guildID, channelID, "1002", "clear", "1003", true)
+	// 5. Non-coordinator runs /boost-order-role clear targeting their own alt -> clears alt
+	e5, err := newRoleCommandEvent(guildID, channelID, "1002", "clear", "1003", true, "")
 	if err != nil {
 		t.Fatalf("failed to create command event: %v", err)
 	}
-	HandleBoostOrderHelpersCommand(client, e5)
+	HandleBoostOrderRoleCommand(client, e5)
 
-	if contract.Boosters["1003"].IsAlt {
+	if contract.Boosters["1003"].IsAlt || getBoosterRole(contract.Boosters["1003"]) != BoostRoleMain {
 		t.Error("expected 1003 helper status to be cleared when targeted by alt controller")
 	}
 	if !contract.Boosters["1002"].IsAlt {
-		t.Error("expected 1002 to still be alt")
+		t.Error("expected 1002 to still be helper")
 	}
 
-	// 6. Mark alt as helper again so we can test blank clear
-	contract.Boosters["1003"].IsAlt = true
+	// 6. Mark alt as SIAB so we can test blank clear resets both Helper and SIAB
+	applyBoosterRole(contract.Boosters["1003"], BoostRoleSIAB, true)
 
-	// 7. Non-coordinator runs /boost-order-helpers clear with no arguments -> clears both self and linked alts
-	e6, err := newHelperCommandEvent(guildID, channelID, "1002", "clear", "", false)
+	// 7. Non-coordinator runs /boost-order-role clear with no arguments -> clears both self and linked alts
+	e6, err := newRoleCommandEvent(guildID, channelID, "1002", "clear", "", false, "")
 	if err != nil {
 		t.Fatalf("failed to create command event: %v", err)
 	}
-	HandleBoostOrderHelpersCommand(client, e6)
+	HandleBoostOrderRoleCommand(client, e6)
 
-	if contract.Boosters["1002"].IsAlt {
-		t.Error("expected 1002 helper status to be cleared by clear with no arguments")
+	if getBoosterRole(contract.Boosters["1002"]) != BoostRoleMain {
+		t.Error("expected 1002 role to be reset to Main by clear with no arguments")
 	}
-	if contract.Boosters["1003"].IsAlt {
-		t.Error("expected linked alt 1003 helper status to be cleared by clear with no arguments")
+	if getBoosterRole(contract.Boosters["1003"]) != BoostRoleMain {
+		t.Error("expected linked alt 1003 SIAB role to be reset to Main by clear with no arguments")
 	}
 
-	// 8. Non-coordinator runs /boost-order-helpers list -> succeeds without error
-	e7, err := newHelperCommandEvent(guildID, channelID, "1002", "list", "", false)
+	// 8. Non-coordinator runs /boost-order-role list -> succeeds without error
+	e7, err := newRoleCommandEvent(guildID, channelID, "1002", "list", "", false, "")
 	if err != nil {
 		t.Fatalf("failed to create command event: %v", err)
 	}
-	HandleBoostOrderHelpersCommand(client, e7)
+	HandleBoostOrderRoleCommand(client, e7)
 
-	// 9. Coordinator can set another user and clear all
-	contract.Boosters["1004"].IsAlt = true
-	e8, err := newHelperCommandEvent(guildID, channelID, "1001", "clear", "all", true)
+	// 9. Coordinator can set SIAB and Helper, and clear all resets both to Main
+	eSiab, _ := newRoleCommandEvent(guildID, channelID, "1001", "set", "1003", true, BoostRoleSIAB)
+	HandleBoostOrderRoleCommand(client, eSiab)
+	eHelper, _ := newRoleCommandEvent(guildID, channelID, "1001", "set", "1004", true, BoostRoleHelper)
+	HandleBoostOrderRoleCommand(client, eHelper)
+
+	// Verify SIAB -> Main -> Helper order
+	if contract.Order[0] != "1003" || contract.Order[len(contract.Order)-1] != "1004" {
+		t.Errorf("expected SIAB (1003) first and Helper (1004) last, got %v", contract.Order)
+	}
+
+	e8, err := newRoleCommandEvent(guildID, channelID, "1001", "clear", "all", true, "")
 	if err != nil {
 		t.Fatalf("failed to create command event: %v", err)
 	}
-	HandleBoostOrderHelpersCommand(client, e8)
+	HandleBoostOrderRoleCommand(client, e8)
 
-	if contract.Boosters["1004"].IsAlt {
-		t.Error("expected 1004 helper status to be cleared by coordinator clear all")
+	if getBoosterRole(contract.Boosters["1003"]) != BoostRoleMain || getBoosterRole(contract.Boosters["1004"]) != BoostRoleMain {
+		t.Error("expected 1003 and 1004 roles to be reset to Main by coordinator clear all")
 	}
 }
 
-func TestHandleBoostOrderHelpers_NonContractParticipant(t *testing.T) {
+func TestHandleBoostOrderRole_NonContractParticipant(t *testing.T) {
 	guildID := "9001"
 	channelID := "8001"
 	client := dctest.New().WithGuild(guildID, "Test Guild")
@@ -232,19 +241,19 @@ func TestHandleBoostOrderHelpers_NonContractParticipant(t *testing.T) {
 	}()
 
 	// User not in contract calling set with no params should not modify contract
-	e, err := newHelperCommandEvent(guildID, channelID, "1099", "set", "", false)
+	e, err := newRoleCommandEvent(guildID, channelID, "1099", "set", "", false, BoostRoleHelper)
 	if err != nil {
 		t.Fatalf("failed to create command event: %v", err)
 	}
-	HandleBoostOrderHelpersCommand(client, e)
+	HandleBoostOrderRoleCommand(client, e)
 
 	if slices.Contains(contract.Order, "1099") {
 		t.Error("1099 should not be in contract")
 	}
 }
 
-func TestGetSlashBoostOrderHelpersCommand_StickyAndRoleOptions(t *testing.T) {
-	cmd := GetSlashBoostOrderHelpersCommand("boost-order-helpers")
+func TestGetSlashBoostOrderRoleCommand_StickyAndRoleOptions(t *testing.T) {
+	cmd := GetSlashBoostOrderRoleCommand("boost-order-role")
 	if cmd == nil {
 		t.Fatal("expected command definition")
 	}
@@ -264,27 +273,41 @@ func TestGetSlashBoostOrderHelpersCommand_StickyAndRoleOptions(t *testing.T) {
 	}
 
 	if setSub == nil {
-		t.Fatal("expected 'set' subcommand in /boost-order-helpers")
+		t.Fatal("expected 'set' subcommand in /boost-order-role")
 	}
 	if clearSub == nil {
-		t.Fatal("expected 'clear' subcommand in /boost-order-helpers")
+		t.Fatal("expected 'clear' subcommand in /boost-order-role")
 	}
 
-	// Verify sticky option in set
-	var setHasSticky, setHasRole bool
+	// Verify sticky and role options in set
+	var setHasSticky bool
+	var roleOpt *dc.StringOption
 	for _, opt := range setSub.Options {
 		if bOpt, ok := opt.(dc.BoolOption); ok && bOpt.Name == "sticky" {
 			setHasSticky = true
 		}
 		if sOpt, ok := opt.(dc.StringOption); ok && sOpt.Name == "role" {
-			setHasRole = true
+			sCopy := sOpt
+			roleOpt = &sCopy
 		}
 	}
 	if !setHasSticky {
 		t.Error("expected 'sticky' bool option in 'set' subcommand")
 	}
-	if !setHasRole {
-		t.Error("expected 'role' string option in 'set' subcommand")
+	if roleOpt == nil {
+		t.Fatal("expected 'role' string option in 'set' subcommand")
+	}
+	if !roleOpt.Required {
+		t.Error("expected 'role' option to be required in 'set' subcommand")
+	}
+	wantChoices := []string{BoostRoleSIAB, BoostRoleMain, BoostRoleHelper}
+	if len(roleOpt.Choices) != len(wantChoices) {
+		t.Fatalf("expected %d choices for role option, got %d", len(wantChoices), len(roleOpt.Choices))
+	}
+	for i, want := range wantChoices {
+		if roleOpt.Choices[i].Name != want || roleOpt.Choices[i].Value != want {
+			t.Errorf("role choice[%d] = (%q, %q), want (%q, %q)", i, roleOpt.Choices[i].Name, roleOpt.Choices[i].Value, want, want)
+		}
 	}
 
 	// Verify sticky option in clear
@@ -299,7 +322,7 @@ func TestGetSlashBoostOrderHelpersCommand_StickyAndRoleOptions(t *testing.T) {
 	}
 }
 
-func TestHandleBoostOrderHelpers_StickyOption(t *testing.T) {
+func TestHandleBoostOrderRole_StickyOption(t *testing.T) {
 	guildID := "9001"
 	channelID := "8001"
 	client := dctest.New().WithGuild(guildID, "Test Guild")
@@ -327,14 +350,14 @@ func TestHandleBoostOrderHelpers_StickyOption(t *testing.T) {
 		ContractsMutex.Lock()
 		delete(Contracts, contract.ContractHash)
 		ContractsMutex.Unlock()
-		farmerstate.SetOrderHelper("1002", false)
-		farmerstate.SetOrderHelper("1003", false)
-		farmerstate.SetOrderHelper("1004", false)
+		farmerstate.SetOrderRole("1002", "")
+		farmerstate.SetOrderRole("1003", "")
+		farmerstate.SetOrderRole("1004", "")
 	}()
 
 	// 1. User 1002 sets self as helper with sticky=false: marked in contract, but NOT in farmerstate
-	e1, _ := newHelperCommandEventFull(guildID, channelID, "1002", "set", "", false, false, true, "")
-	HandleBoostOrderHelpersCommand(client, e1)
+	e1, _ := newRoleCommandEventFull(guildID, channelID, "1002", "set", "", false, false, true, BoostRoleHelper)
+	HandleBoostOrderRoleCommand(client, e1)
 
 	if !contract.Boosters["1002"].IsHelper {
 		t.Error("expected 1002 to be helper in contract")
@@ -344,8 +367,8 @@ func TestHandleBoostOrderHelpers_StickyOption(t *testing.T) {
 	}
 
 	// 2. User 1002 sets self as helper with sticky=true: marked in contract AND in farmerstate
-	e2, _ := newHelperCommandEventFull(guildID, channelID, "1002", "set", "", false, true, true, "")
-	HandleBoostOrderHelpersCommand(client, e2)
+	e2, _ := newRoleCommandEventFull(guildID, channelID, "1002", "set", "", false, true, true, BoostRoleHelper)
+	HandleBoostOrderRoleCommand(client, e2)
 
 	if !contract.Boosters["1002"].IsHelper {
 		t.Error("expected 1002 to be helper in contract")
@@ -355,8 +378,8 @@ func TestHandleBoostOrderHelpers_StickyOption(t *testing.T) {
 	}
 
 	// 3. User 1002 clears self with sticky=true: cleared in contract AND removed from farmerstate
-	e3, _ := newHelperCommandEventFull(guildID, channelID, "1002", "clear", "1002", true, true, true, "")
-	HandleBoostOrderHelpersCommand(client, e3)
+	e3, _ := newRoleCommandEventFull(guildID, channelID, "1002", "clear", "1002", true, true, true, "")
+	HandleBoostOrderRoleCommand(client, e3)
 
 	if contract.Boosters["1002"].IsHelper {
 		t.Error("expected 1002 helper status to be cleared in contract")
@@ -365,26 +388,29 @@ func TestHandleBoostOrderHelpers_StickyOption(t *testing.T) {
 		t.Error("expected 1002 sticky helper to be removed from farmerstate after clear sticky=true")
 	}
 
-	// 4. User 1002 sets self as helper with sticky=true, then sets role: Main with sticky=true
-	e4, _ := newHelperCommandEventFull(guildID, channelID, "1002", "set", "", false, true, true, "Helper")
-	HandleBoostOrderHelpersCommand(client, e4)
-	if !farmerstate.GetOrderHelper("1002") {
-		t.Fatal("expected 1002 to have sticky helper before testing role:Main")
+	// 4. User 1002 sets self as SIAB with sticky=true, then sets role: Main with sticky=true
+	e4, _ := newRoleCommandEventFull(guildID, channelID, "1002", "set", "", false, true, true, BoostRoleSIAB)
+	HandleBoostOrderRoleCommand(client, e4)
+	if getBoosterRole(contract.Boosters["1002"]) != BoostRoleSIAB {
+		t.Fatal("expected 1002 to have SIAB role in contract")
+	}
+	if farmerstate.GetOrderRole("1002") != BoostRoleSIAB {
+		t.Fatal("expected 1002 to have sticky SIAB in farmerstate")
 	}
 
-	e5, _ := newHelperCommandEventFull(guildID, channelID, "1002", "set", "", false, true, true, "Main")
-	HandleBoostOrderHelpersCommand(client, e5)
+	e5, _ := newRoleCommandEventFull(guildID, channelID, "1002", "set", "", false, true, true, BoostRoleMain)
+	HandleBoostOrderRoleCommand(client, e5)
 
-	if contract.Boosters["1002"].IsHelper {
-		t.Error("expected 1002 to have IsHelper=false after role:Main")
+	if getBoosterRole(contract.Boosters["1002"]) != BoostRoleMain {
+		t.Error("expected 1002 to have Main role after role:Main")
 	}
-	if farmerstate.GetOrderHelper("1002") {
-		t.Error("expected 1002 sticky helper to be removed from farmerstate after role:Main sticky=true")
+	if farmerstate.GetOrderRole("1002") != "" {
+		t.Error("expected 1002 sticky role to be removed from farmerstate after role:Main sticky=true")
 	}
 
 	// 5. Non-coordinator tries to set another user with sticky=true -> rejected, target farmerstate untouched
-	e6, _ := newHelperCommandEventFull(guildID, channelID, "1002", "set", "1004", true, true, true, "Helper")
-	HandleBoostOrderHelpersCommand(client, e6)
+	e6, _ := newRoleCommandEventFull(guildID, channelID, "1002", "set", "1004", true, true, true, BoostRoleHelper)
+	HandleBoostOrderRoleCommand(client, e6)
 
 	if contract.Boosters["1004"].IsHelper {
 		t.Error("expected 1004 to NOT be helper when set by non-coordinator")
@@ -394,8 +420,8 @@ func TestHandleBoostOrderHelpers_StickyOption(t *testing.T) {
 	}
 
 	// 6. Coordinator sets another user with sticky=true -> succeeds
-	e7, _ := newHelperCommandEventFull(guildID, channelID, "1001", "set", "1004", true, true, true, "Helper")
-	HandleBoostOrderHelpersCommand(client, e7)
+	e7, _ := newRoleCommandEventFull(guildID, channelID, "1001", "set", "1004", true, true, true, BoostRoleHelper)
+	HandleBoostOrderRoleCommand(client, e7)
 
 	if !contract.Boosters["1004"].IsHelper {
 		t.Error("expected 1004 to be helper when set by coordinator")
@@ -405,7 +431,7 @@ func TestHandleBoostOrderHelpers_StickyOption(t *testing.T) {
 	}
 }
 
-func TestStickyHelper_AppliesOnFutureContractJoins(t *testing.T) {
+func TestStickyRole_AppliesOnFutureContractJoins(t *testing.T) {
 	guildID := "9001"
 	channelID1 := "8010"
 	channelID2 := "8011"
@@ -437,12 +463,12 @@ func TestStickyHelper_AppliesOnFutureContractJoins(t *testing.T) {
 		ContractsMutex.Lock()
 		delete(Contracts, contract1.ContractHash)
 		ContractsMutex.Unlock()
-		farmerstate.SetOrderHelper("1002", false)
+		farmerstate.SetOrderRole("1002", "")
 	}()
 
-	// In contract 1, user 1002 runs /boost-order-helpers set with sticky=true
-	e1, _ := newHelperCommandEventFull(guildID, channelID1, "1002", "set", "", false, true, true, "")
-	HandleBoostOrderHelpersCommand(client, e1)
+	// In contract 1, user 1002 runs /boost-order-role set role:Helper with sticky=true
+	e1, _ := newRoleCommandEventFull(guildID, channelID1, "1002", "set", "", false, true, true, BoostRoleHelper)
+	HandleBoostOrderRoleCommand(client, e1)
 
 	if !contract1.Boosters["1002"].IsHelper {
 		t.Fatal("expected 1002 to be helper in contract 1")
@@ -484,7 +510,10 @@ func TestStickyHelper_AppliesOnFutureContractJoins(t *testing.T) {
 		t.Errorf("expected 1002 to have IsHelper=true on joining new contract due to sticky helper, got %v", b2.IsHelper)
 	}
 
-	// Contract 3 is created. User 1002 joins via JoinContract (emoji reaction).
+	// Contract 3 is created. User 1002 switches sticky role to SIAB, then joins via JoinContract (reaction).
+	eSiab, _ := newRoleCommandEventFull(guildID, channelID1, "1002", "set", "", false, true, true, BoostRoleSIAB)
+	HandleBoostOrderRoleCommand(client, eSiab)
+
 	contract3 := &Contract{
 		ContractHash: "sticky-join-test-3",
 		CreatorID:    []string{"1001"},
@@ -515,19 +544,19 @@ func TestStickyHelper_AppliesOnFutureContractJoins(t *testing.T) {
 	if b3 == nil {
 		t.Fatal("expected 1002 to be added to contract 3")
 	}
-	if !b3.IsHelper {
-		t.Errorf("expected 1002 to have IsHelper=true on JoinContract (reaction) due to sticky helper, got %v", b3.IsHelper)
+	if getBoosterRole(b3) != BoostRoleSIAB {
+		t.Errorf("expected 1002 to have SIAB role on JoinContract (reaction) due to sticky SIAB, got %q", getBoosterRole(b3))
 	}
 
-	// Now clear sticky helper for 1002 in contract 3
-	e3, _ := newHelperCommandEventFull(guildID, channelID3, "1002", "clear", "", false, true, true, "")
-	HandleBoostOrderHelpersCommand(client, e3)
+	// Now clear sticky role for 1002 in contract 3
+	e3, _ := newRoleCommandEventFull(guildID, channelID3, "1002", "clear", "", false, true, true, "")
+	HandleBoostOrderRoleCommand(client, e3)
 
-	if b3.IsHelper {
-		t.Error("expected 1002 to be cleared in contract 3")
+	if getBoosterRole(b3) != BoostRoleMain {
+		t.Error("expected 1002 to be cleared to Main in contract 3")
 	}
-	if farmerstate.GetOrderHelper("1002") {
-		t.Error("expected 1002 sticky helper to be removed from farmerstate")
+	if farmerstate.GetOrderRole("1002") != "" {
+		t.Error("expected 1002 sticky role to be removed from farmerstate")
 	}
 
 	// Contract 4 is created. User 1002 joins without role parameter; should now default to Main.
@@ -561,8 +590,8 @@ func TestStickyHelper_AppliesOnFutureContractJoins(t *testing.T) {
 	if b4 == nil {
 		t.Fatal("expected 1002 to be added to contract 4")
 	}
-	if b4.IsHelper {
-		t.Errorf("expected 1002 to default to Main (IsHelper=false) after sticky was removed, got %v", b4.IsHelper)
+	if getBoosterRole(b4) != BoostRoleMain {
+		t.Errorf("expected 1002 to default to Main after sticky was removed, got %q", getBoosterRole(b4))
 	}
 }
 
