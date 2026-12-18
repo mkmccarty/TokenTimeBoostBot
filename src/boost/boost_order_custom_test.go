@@ -965,8 +965,8 @@ func TestCustomOrderRolePriority(t *testing.T) {
 		t.Errorf("expected Main role for siabUser without BoostRole=SIAB, got %s / %s", siabStr, siabColor)
 	}
 	siabRoleStr, siabRoleColor := getBoosterRoleString(contract.Boosters["siabRoleUser"])
-	if siabRoleStr != "SIAB" || siabRoleColor != "blue" {
-		t.Errorf("expected SIAB role for siabRoleUser, got %s / %s", siabRoleStr, siabRoleColor)
+	if siabRoleStr != "SiaB" || siabRoleColor != "blue" {
+		t.Errorf("expected SiaB role for siabRoleUser, got %s / %s", siabRoleStr, siabRoleColor)
 	}
 
 	// 2. Verify sort order: SIAB first, Mains second, Helper last

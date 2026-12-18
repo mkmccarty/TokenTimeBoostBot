@@ -129,29 +129,29 @@ Because the T4L owner and the 70-craft & 50-craft players all tie at 50 effort, 
 
 ## 6. Roles & Conditional Rules (`IF ROLE ... ELSE ...`)
 
-In Boost Bot, players in a contract have one of three roles, ordered **SIAB → Main → Helper**:
-* **SIAB**: Accounts designated with the SIAB role (boost ahead of Mains and Helpers).
+In Boost Bot, players in a contract have one of three roles, ordered **SiaB → Main → Helper**:
+* **SiaB**: Accounts designated with the SiaB role (boost ahead of Mains and Helpers).
 * **Main**: Primary player accounts (always the default role for all participants).
-* **Helper**: Accounts designated with the helper role (boost after SIAB and Mains). Alternate accounts are not automatically helpers.
+* **Helper**: Accounts designated with the helper role (boost after SiaB and Mains). Alternate accounts are not automatically helpers.
 
 Players and coordinators manage role designations using:
-* `/boost-order-role set role:<SIAB|Main|Helper> [farmers:...] [sticky:true/false]` (leave `farmers` blank to designate yourself; coordinators can specify other farmers; set `sticky:true` to apply the role to future contract joins)
+* `/boost-order-role set role:<SiaB|Main|Helper> [farmers:...] [sticky:true/false]` (leave `farmers` blank to designate yourself; coordinators can specify other farmers; set `sticky:true` to apply the role to future contract joins)
 * `/boost-order-role clear [farmers:...] [sticky:true/false]` (resets role to default `Main`; leave `farmers` blank to clear yourself and linked alts; coordinators can specify other farmers or `all`; set `sticky:true` to remove sticky role designation)
 * `/boost-order-role list` (list current role designations)
 
 > [!NOTE]
-> Standalone artifact criteria like `<SIAB`, `<GUSSET`, or `<COMPASS` check whether a player owns/equips those artifacts. Use `<ROLE` (or `IF SIAB ...`) to sort by the player's designated boost order role (`SIAB`, `Main`, `Helper`).
+> Standalone artifact criteria like `<SIAB`, `<GUSSET`, or `<COMPASS` check whether a player owns/equips those artifacts. Use `<ROLE` (or `IF SiaB ...`) to sort by the player's designated boost order role (`SiaB`, `Main`, `Helper`).
 
 ### Standalone Role Sorting
 You can use `ROLE` as a standalone criterion row:
-* `<ROLE` (or `ROLE`, `MAIN`): **SIAB first**, Mains second, Helpers third.
-* `>ROLE` (or `HELPER`): **Helpers first**, Mains second, SIAB third.
+* `<ROLE` (or `ROLE`, `MAIN`): **SiaB first**, Mains second, Helpers third.
+* `>ROLE` (or `HELPER`): **Helpers first**, Mains second, SiaB third.
 
 ### Conditional Sorting (`IF ROLE ... ELSE ...`)
-You can branch your sorting strategy based on whether a player's role is `SIAB`, `MAIN`, or `HELPER`:
+You can branch your sorting strategy based on whether a player's role is `SiaB`, `MAIN`, or `HELPER`:
 
 ```text
-IF [ROLE ==] SIAB <THEN_CRITERIA> [ELSE <ELSE_CRITERIA>]
+IF [ROLE ==] SiaB <THEN_CRITERIA> [ELSE <ELSE_CRITERIA>]
 IF [ROLE ==] MAIN <THEN_CRITERIA> [ELSE <ELSE_CRITERIA>]
 IF [ROLE ==] HELPER <THEN_CRITERIA> [ELSE <ELSE_CRITERIA>]
 ```
@@ -185,8 +185,8 @@ If `ELSE` is omitted, **the sort rule does not apply to non-matching boosters**:
 
 | Symbol | Meaning | Default Direction | Description & Usage |
 | :--- | :--- | :---: | :--- |
-| `IF MAIN ... ELSE ...` | Role Conditional | — | Branches sorting rule based on player's role (`SIAB`, `MAIN`, or `HELPER`). |
-| `ROLE` / `<ROLE` | Role Priority | `<` (SIAB → Main → Helper) | Sorts SIAB first, Mains second, Helpers third. `>ROLE` (or `HELPER`) reverses this (Helpers → Mains → SIAB). |
+| `IF MAIN ... ELSE ...` | Role Conditional | — | Branches sorting rule based on player's role (`SiaB`, `MAIN`, or `HELPER`). |
+| `ROLE` / `<ROLE` | Role Priority | `<` (SiaB → Main → Helper) | Sorts SiaB first, Mains second, Helpers third. `>ROLE` (or `HELPER`) reverses this (Helpers → Mains → SiaB). |
 | `DEFL_EFFORT[N]` | Balanced Deflector Effort | `<` (Highest) | Balances T4L owners with non-T4L players having $\ge N$ crafts. Defaults to $N=50$. |
 | `CRAFT_DEFL` | Deflector Craft Attempts | `<` (Highest) | Raw count of T4 Deflector craft attempts. |
 | `IHR` | Boosting IHR | `<` (Highest) | Effective Internal Hatchery Rate including artifact set bonuses. |

@@ -11,7 +11,7 @@ import (
 )
 
 const (
-	BoostRoleSIAB   = "SIAB"
+	BoostRoleSIAB   = "SiaB"
 	BoostRoleMain   = "Main"
 	BoostRoleHelper = "Helper"
 )
@@ -28,7 +28,7 @@ func normalizeBoostRole(role string) string {
 	}
 }
 
-// getBoosterRole returns the effective boost order role for a booster (SIAB, Main, or Helper).
+// getBoosterRole returns the effective boost order role for a booster (SiaB, Main, or Helper).
 func getBoosterRole(b *Booster) string {
 	if b == nil {
 		return BoostRoleMain
@@ -78,7 +78,7 @@ func applyBoosterRole(b *Booster, role string, syncAlt bool) {
 
 // GetSlashBoostOrderRoleCommand returns the definition of the /boost-order-role command.
 func GetSlashBoostOrderRoleCommand(cmd string) *dc.Command {
-	command := guildOnlyCommand(cmd, "Manage boost order roles (SIAB, Main, Helper) for farmers")
+	command := guildOnlyCommand(cmd, "Manage boost order roles (SiaB, Main, Helper) for farmers")
 	command.Options = []dc.Option{
 		dc.SubCommand{
 			Name:        "set",
@@ -86,10 +86,10 @@ func GetSlashBoostOrderRoleCommand(cmd string) *dc.Command {
 			Options: []dc.Option{
 				dc.StringOption{
 					Name:        "role",
-					Description: "Role of farmer in boost order (SIAB, Main, or Helper)",
+					Description: "Role of farmer in boost order (SiaB, Main, or Helper)",
 					Required:    true,
 					Choices: []dc.Choice[string]{
-						{Name: "SIAB", Value: BoostRoleSIAB},
+						{Name: "SiaB", Value: BoostRoleSIAB},
 						{Name: "Main", Value: BoostRoleMain},
 						{Name: "Helper", Value: BoostRoleHelper},
 					},
@@ -264,9 +264,9 @@ func HandleBoostOrderRoleCommand(client dc.Client, e *dc.CommandEvent) {
 		var msg string
 		switch role {
 		case BoostRoleSIAB:
-			msg = fmt.Sprintf("✅ Designated as **SIAB** for boost ordering: **%s**", strings.Join(assignedNames, ", "))
+			msg = fmt.Sprintf("✅ Designated as **SiaB** for boost ordering: **%s**", strings.Join(assignedNames, ", "))
 			if sticky {
-				msg += "\n-# Saved as sticky SIAB for future contracts."
+				msg += "\n-# Saved as sticky SiaB for future contracts."
 			}
 		case BoostRoleHelper:
 			if len(assignedNames) == 1 {
@@ -487,9 +487,9 @@ func HandleBoostOrderRoleCommand(client dc.Client, e *dc.CommandEvent) {
 		var sb strings.Builder
 		sb.WriteString("## 🧑‍🌾 Contract Boost Order Roles\n")
 		if len(siabs) > 0 {
-			fmt.Fprintf(&sb, "**SIAB (%d):** %s\n", len(siabs), strings.Join(siabs, ", "))
+			fmt.Fprintf(&sb, "**SiaB (%d):** %s\n", len(siabs), strings.Join(siabs, ", "))
 		} else {
-			sb.WriteString("**SIAB (0):** None designated\n")
+			sb.WriteString("**SiaB (0):** None designated\n")
 		}
 		if len(mains) > 0 {
 			fmt.Fprintf(&sb, "**Main (%d):** %s\n", len(mains), strings.Join(mains, ", "))

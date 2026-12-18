@@ -2737,7 +2737,7 @@ func criterionShortName(c customCriterion) string {
 		target := "Role"
 		switch c.targetRole {
 		case roleConditionSIAB:
-			target = "SIAB"
+			target = "SiaB"
 		case roleConditionMain:
 			target = "Main"
 		case roleConditionHelper:
