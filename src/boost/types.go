@@ -221,6 +221,7 @@ type Booster struct {
 	CRCompletedShown       bool                 // Whether CR completion was shown in a green-bar CR message
 	LastCRAttempt          time.Time            // Time user last clicked the CR button (when not boosted)
 	RanChickensOn          []string             // Array of users that the farmer ran chickens on
+	RanChickensAllSticky   bool                 // Whether CR clicks automatically mark all linked accounts for this contract
 	BoostTriggerTime       time.Time            // Used for time remaining in boost
 	Hint                   []string             // Used to track which hints have been given
 	ArtifactSet            ArtifactSet          // Set of artifacts for this booster

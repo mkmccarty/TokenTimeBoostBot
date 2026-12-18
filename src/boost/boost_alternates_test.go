@@ -771,7 +771,7 @@ func TestLinkedAltBidirectionalInteractions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to create component event: %v", err)
 	}
-	buttonReactionRanChicken(client, crEvent, c3, altID, otherID)
+	buttonReactionRanChicken(client, crEvent, c3, altID, otherID, "all")
 	for _, id := range []string{mainID, altID, alt2ID} {
 		if !slices.Contains(c3.Boosters[id].RanChickensOn, otherID) {
 			t.Errorf("expected %s to have %s in RanChickensOn after alt clicked RanChicken, got %v", id, otherID, c3.Boosters[id].RanChickensOn)
