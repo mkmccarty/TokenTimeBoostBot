@@ -487,6 +487,12 @@ func boosterDisplayName(mention, nick, discordID string) string {
 	return "`Unknown`"
 }
 
+type altSnapshot struct {
+	discordID  string
+	eiIgn      string
+	eggIncName string
+}
+
 type boosterSnapshot struct {
 	discordID     string
 	eiIgn         string
@@ -497,6 +503,7 @@ type boosterSnapshot struct {
 	name          string
 	mention       string
 	altController string
+	alts          []altSnapshot
 }
 
 type guessEntry struct {
@@ -530,10 +537,17 @@ func computeLobbyMismatch(contributors []*ei.ContractCoopStatusResponse_Contribu
 	}
 	contract.mutex.Unlock()
 
-	// Fetch ei_ign and eggincname for each booster outside the contract lock.
+	// Fetch ei_ign, eggincname, and linked alts for each booster outside the contract lock.
 	for i := range snapshots {
 		snapshots[i].eiIgn = farmerstate.GetMiscSettingString(snapshots[i].discordID, "ei_ign")
 		snapshots[i].eggIncName = farmerstate.GetEggIncName(snapshots[i].discordID)
+		for _, altID := range farmerstate.GetLinkedAltIDs(snapshots[i].discordID) {
+			snapshots[i].alts = append(snapshots[i].alts, altSnapshot{
+				discordID:  altID,
+				eiIgn:      farmerstate.GetMiscSettingString(altID, "ei_ign"),
+				eggIncName: farmerstate.GetEggIncName(altID),
+			})
+		}
 	}
 
 	matchedBoosterIDs := make(map[string]bool)
@@ -590,6 +604,36 @@ func computeLobbyMismatch(contributors []*ei.ContractCoopStatusResponse_Contribu
 			}
 		}
 
+		// 1c. Exact database lookup resolved to a linked alt of a booster in the contract.
+		if !matched {
+			for _, lookupFn := range []func(string) (string, error){
+				farmerstate.GetDiscordUserIDFromEiIgnExact,
+				farmerstate.GetDiscordUserIDFromEiIgn,
+				farmerstate.GetDiscordUserIDFromEggIncName,
+			} {
+				if resolvedID, err := lookupFn(coopTrimmed); err == nil && resolvedID != "" {
+					for _, s := range snapshots {
+						if matchedBoosterIDs[s.discordID] {
+							continue
+						}
+						for _, alt := range s.alts {
+							if alt.discordID == resolvedID {
+								matchedBoosterIDs[s.discordID] = true
+								matched = true
+								break
+							}
+						}
+						if matched {
+							break
+						}
+					}
+				}
+				if matched {
+					break
+				}
+			}
+		}
+
 		// 2a. Case-insensitive exact match on configured Egg Inc names (ei_ign or eggincname).
 		if !matched {
 			for _, s := range snapshots {
@@ -629,6 +673,31 @@ func computeLobbyMismatch(contributors []*ei.ContractCoopStatusResponse_Contribu
 					(nameLower != "" && (nameLower == coopLower || nameLower == coopNorm || nameNorm == coopNorm)) {
 					matchedBoosterIDs[s.discordID] = true
 					matched = true
+					break
+				}
+			}
+		}
+
+		// 2c. Case-insensitive exact match on linked alts' Egg Inc names (ei_ign or eggincname).
+		if !matched {
+			for _, s := range snapshots {
+				if matchedBoosterIDs[s.discordID] {
+					continue
+				}
+				for _, alt := range s.alts {
+					ignLower := strings.ToLower(strings.TrimSpace(alt.eiIgn))
+					eggLower := strings.ToLower(strings.TrimSpace(alt.eggIncName))
+					ignNorm := strings.ToLower(strings.TrimSpace(ei.NormalizePlayerNameForDisplay(alt.eiIgn)))
+					eggNorm := strings.ToLower(strings.TrimSpace(ei.NormalizePlayerNameForDisplay(alt.eggIncName)))
+
+					if (ignLower != "" && (ignLower == coopLower || ignLower == coopNorm || ignNorm == coopNorm)) ||
+						(eggLower != "" && (eggLower == coopLower || eggLower == coopNorm || eggNorm == coopNorm)) {
+						matchedBoosterIDs[s.discordID] = true
+						matched = true
+						break
+					}
+				}
+				if matched {
 					break
 				}
 			}
