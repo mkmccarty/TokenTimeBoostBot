@@ -65,6 +65,13 @@ func disgoLayout(c LayoutComponent) discord.LayoutComponent {
 			return component.disgoMediaGallery()
 		}
 		return nil
+	case FileDisplay:
+		return component.disgoFile()
+	case *FileDisplay:
+		if component != nil {
+			return component.disgoFile()
+		}
+		return nil
 	case rawComponent:
 		return component.disgoLayout()
 	case *rawComponent:
@@ -113,6 +120,13 @@ func disgoContainerSub(c ContainerSubComponent) discord.ContainerSubComponent {
 	case *MediaGallery:
 		if component != nil {
 			return component.disgoMediaGallery()
+		}
+		return nil
+	case FileDisplay:
+		return component.disgoFile()
+	case *FileDisplay:
+		if component != nil {
+			return component.disgoFile()
 		}
 		return nil
 	case rawComponent:
@@ -324,6 +338,13 @@ func (g MediaGallery) disgoMediaGallery() discord.MediaGalleryComponent {
 		gallery.Items = append(gallery.Items, item.disgoItem())
 	}
 	return gallery
+}
+
+func (f FileDisplay) disgoFile() discord.FileComponent {
+	return discord.FileComponent{
+		File:    discord.UnfurledMediaItem{URL: "attachment://" + f.Name},
+		Spoiler: f.Spoiler,
+	}
 }
 
 // disgoLayout returns a component read back off an existing message. It
