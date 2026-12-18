@@ -535,12 +535,31 @@ func GetRecentCoopIDs(userID string) []string {
 	return strings.Split(val, ",")
 }
 
+// stripCoopIDSaltSuffix removes a trailing "-xxxx" 4-character alphanumeric salt suffix if present.
+func stripCoopIDSaltSuffix(coopID string) string {
+	if len(coopID) > 5 && coopID[len(coopID)-5] == '-' {
+		suffix := coopID[len(coopID)-4:]
+		allAlnum := true
+		for i := 0; i < len(suffix); i++ {
+			c := suffix[i]
+			if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+				allAlnum = false
+				break
+			}
+		}
+		if allAlnum {
+			return coopID[:len(coopID)-5]
+		}
+	}
+	return coopID
+}
+
 // AddRecentCoopID adds a coop ID to the recent list (max 5)
 func AddRecentCoopID(userID string, coopID string) {
 	if coopID == "" {
 		return
 	}
-	coopID = strings.ToLower(coopID)
+	coopID = stripCoopIDSaltSuffix(strings.ToLower(coopID))
 	recent := GetRecentCoopIDs(userID)
 
 	// Remove if already exists
