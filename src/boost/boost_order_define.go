@@ -674,9 +674,10 @@ func handleCustomBoostOrderCraft(_ dc.Client, e *dc.CommandEvent, contract *Cont
 		return
 	}
 
+	_ = e.Defer(true)
 	session := getOrCreateDefineSession(e.UserID(), contract, *tmpl, true)
 	msg := BuildDefineCustomOrderMessage(contract, *tmpl, session.uuidStr, "", true)
-	_ = e.Respond(msg)
+	_ = e.EditResponse(msg)
 }
 
 // Modal Presentation & Submission
