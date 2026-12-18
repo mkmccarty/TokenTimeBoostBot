@@ -51,6 +51,7 @@ const (
 
 // Admin Slash Command Constants
 const slashAdminContractsList string = "admin-contract-list"
+const slashAdminContractFinish string = "admin-contract-finish"
 const slashAdminCoordinator string = "admin-coordinator"
 const slashReloadContracts string = "admin-reload-contracts"
 const slashAdminGetContractData string = "admin-get-contract-data"
@@ -337,6 +338,7 @@ var (
 		"leaderboard":             boost.HandleLeaderboardPage,
 		"active-contracts":        func(e *dc.ComponentEvent) { boost.HandleActiveContractsPage(botClient(), e) },
 		"admin-contract-list":     func(e *dc.ComponentEvent) { boost.HandleAdminContractListComponent(botClient(), e) },
+		"admin_contract_finish":   func(e *dc.ComponentEvent) { boost.HandleAdminContractFinishButton(botClient(), e) },
 		"admin_exit":              func(e *dc.ComponentEvent) { boost.HandleAdminExitButton(botClient(), e) },
 		"privacy_btn":             farmerstate.HandlePrivacyButton,
 		"fd_signupStart":          func(e *dc.ComponentEvent) { boost.HandleSignupStart(botClient(), e) },
@@ -489,6 +491,11 @@ func setupCommands() {
 			AppCmd:   boost.SlashAdminExitCommand(slashAdminExit),
 			Category: CmdCategoryAdmin,
 			Handler:  func(e *dc.CommandEvent) { boost.HandleAdminExitCommand(botClient(), e) },
+		},
+		{
+			AppCmd:   boost.SlashAdminContractFinishCommand(slashAdminContractFinish),
+			Category: CmdCategoryAdmin,
+			Handler:  func(e *dc.CommandEvent) { boost.HandleAdminContractFinishCommand(botClient(), e) },
 		},
 		{
 			AppCmd:       boost.SlashAdminTasksCommand(slashAdminTasks),
