@@ -207,7 +207,11 @@ func HandleContractReactions(client dc.Client, e *dc.ComponentEvent) {
 		if len(reaction) >= 4 {
 			targetUserID = reaction[2]
 		}
-		buttonReactionRanChicken(client, e, contract, userID, targetUserID)
+		action := ""
+		if len(reaction) >= 5 {
+			action = reaction[3]
+		}
+		buttonReactionRanChicken(client, e, contract, userID, targetUserID, action)
 	case "rancoop":
 		buttonReactionRanCoop(client, e, contract, userID)
 	case "crping":
@@ -1217,7 +1221,68 @@ func redirectOldCRMessage(client dc.Client, guildID, channelID, oldMsgID, target
 	}
 }
 
-func buttonReactionRanChicken(client dc.Client, e *dc.ComponentEvent, contract *Contract, cUserID, requesterUserID string) {
+func buildRanChickenAltSelectionPrompt(contract *Contract, requesterUserID string, unrunIDs []string) (string, []dc.LayoutComponent) {
+	reqName := requesterUserID
+	if req := contract.Boosters[requesterUserID]; req != nil {
+		if req.Nick != "" {
+			reqName = req.Nick
+		} else if req.Name != "" {
+			reqName = req.Name
+		}
+	}
+
+	prompt := fmt.Sprintf("Select which account ran chickens for **%s**:", reqName)
+	components := []dc.LayoutComponent{
+		dc.TextDisplay{Content: prompt},
+	}
+
+	var currentRow []dc.InteractiveComponent
+	for _, id := range unrunIDs {
+		b := contract.Boosters[id]
+		if b == nil {
+			continue
+		}
+		name := b.Nick
+		if name == "" {
+			name = b.Name
+		}
+		style := dc.ButtonSecondary
+		if !b.IsAlt {
+			style = dc.ButtonPrimary
+		}
+		currentRow = append(currentRow, dc.Button{
+			Label:    runewidth.Truncate(name, 80, ""),
+			Style:    style,
+			CustomID: fmt.Sprintf("rc_#RanChicken#%s#%s#%s", requesterUserID, id, contract.ContractHash),
+		})
+		if len(currentRow) == 5 {
+			components = append(components, dc.ActionRow{Components: currentRow})
+			currentRow = nil
+		}
+	}
+	if len(currentRow) > 0 {
+		components = append(components, dc.ActionRow{Components: currentRow})
+	}
+
+	components = append(components, dc.ActionRow{
+		Components: []dc.InteractiveComponent{
+			dc.Button{
+				Label:    "Run for All",
+				Style:    dc.ButtonPrimary,
+				CustomID: fmt.Sprintf("rc_#RanChicken#%s#all#%s", requesterUserID, contract.ContractHash),
+			},
+			dc.Button{
+				Label:    "Run All Sticky",
+				Style:    dc.ButtonSuccess,
+				CustomID: fmt.Sprintf("rc_#RanChicken#%s#sticky#%s", requesterUserID, contract.ContractHash),
+			},
+		},
+	})
+
+	return prompt, components
+}
+
+func buttonReactionRanChicken(client dc.Client, e *dc.ComponentEvent, contract *Contract, cUserID, requesterUserID, action string) {
 	defer func() {
 		if r := recover(); r != nil {
 			msgID := ""
@@ -1282,9 +1347,52 @@ func buttonReactionRanChicken(client dc.Client, e *dc.ComponentEvent, contract *
 
 	_, reactingUserIDs := contractLinkedGroup(contract, cUserID)
 
-	// Already ran for this requester across the entire linked group?
+	// If the user has alts and hasn't enabled sticky Run All, prompt them to choose which account(s) ran
+	if action == "" && len(reactingUserIDs) > 1 && !userBooster.RanChickensAllSticky {
+		var unrunIDs []string
+		for _, id := range contract.Order {
+			if id == requesterUserID || !slices.Contains(reactingUserIDs, id) {
+				continue
+			}
+			if tb := contract.Boosters[id]; tb != nil && !slices.Contains(tb.RanChickensOn, requesterUserID) {
+				unrunIDs = append(unrunIDs, id)
+			}
+		}
+		if len(unrunIDs) > 1 {
+			prompt, components := buildRanChickenAltSelectionPrompt(contract, requesterUserID, unrunIDs)
+			contract.mutex.Unlock()
+			_ = e.Followup(dc.Message{
+				Content:    prompt,
+				Components: components,
+				Ephemeral:  true,
+			})
+			return
+		}
+	}
+
+	var targetIDs []string
+	switch action {
+	case "", "all":
+		targetIDs = reactingUserIDs
+	case "sticky":
+		for _, id := range reactingUserIDs {
+			if tb := contract.Boosters[id]; tb != nil {
+				tb.RanChickensAllSticky = true
+			}
+		}
+		targetIDs = reactingUserIDs
+	default:
+		if !slices.Contains(reactingUserIDs, action) || action == requesterUserID {
+			contract.mutex.Unlock()
+			_ = e.DeleteResponse()
+			return
+		}
+		targetIDs = []string{action}
+	}
+
+	// Already ran for this requester across the target account(s)?
 	allGroupAlreadyRan := true
-	for _, id := range reactingUserIDs {
+	for _, id := range targetIDs {
 		if id == requesterUserID {
 			continue
 		}
@@ -1296,6 +1404,9 @@ func buttonReactionRanChicken(client dc.Client, e *dc.ComponentEvent, contract *
 	if allGroupAlreadyRan {
 		expired := len(getActiveCRRequesters(contract)) == 0
 		contract.mutex.Unlock()
+		if action != "" {
+			_ = e.DeleteResponse()
+		}
 		if targetMsgID != "" && e.MessageID() != targetMsgID {
 			redirectOldCRMessage(client, e.GuildID(), e.ChannelID(), e.MessageID(), targetMsgID)
 		} else if expired && targetMsgID != "" {
@@ -1310,8 +1421,8 @@ func buttonReactionRanChicken(client dc.Client, e *dc.ComponentEvent, contract *
 
 	oldColor := getChickenRunAccentColor(contract)
 
-	// Mark the run for the current user and all linked accounts (main + alts)
-	for _, id := range reactingUserIDs {
+	// Mark the run for the selected account(s)
+	for _, id := range targetIDs {
 		if id == requesterUserID {
 			continue
 		}
@@ -1328,6 +1439,10 @@ func buttonReactionRanChicken(client dc.Client, e *dc.ComponentEvent, contract *
 
 	newColor := getChickenRunAccentColor(contract)
 	contract.mutex.Unlock()
+
+	if action != "" {
+		_ = e.DeleteResponse()
+	}
 
 	if targetMsgID == "" {
 		targetMsgID = e.MessageID()

@@ -458,13 +458,13 @@ func TestChickenRunUserInContractRestriction(t *testing.T) {
 	}
 
 	// 8. Direct buttonReactionRanChicken test with outsider
-	buttonReactionRanChicken(client, outsiderButtonEvent, c, "1099", "1001")
+	buttonReactionRanChicken(client, outsiderButtonEvent, c, "1099", "1001", "")
 	if slices.Contains(c.Boosters["1001"].RanChickensOn, "1099") {
 		t.Errorf("direct buttonReactionRanChicken should not add outsider to RanChickensOn")
 	}
 
 	// 9. Direct buttonReactionRanChicken test with creator not in contract
-	buttonReactionRanChicken(client, creatorButtonEvent, c, "1000", "1001")
+	buttonReactionRanChicken(client, creatorButtonEvent, c, "1000", "1001", "")
 	if slices.Contains(c.Boosters["1001"].RanChickensOn, "1000") {
 		t.Errorf("direct buttonReactionRanChicken should not add creator to RanChickensOn")
 	}
@@ -835,7 +835,7 @@ func TestChickenRunInteractionOnStaleMessageRedirects(t *testing.T) {
 
 	// 1. User 1002 clicks RanChicken button on an OLD stale message ("201")
 	staleEvent := dctest.ComponentButtonEventFull("100", "101", "201", "1002", "rc_#RanChicken#1001#"+c.ContractHash)
-	buttonReactionRanChicken(client, staleEvent, c, "1002", "1001")
+	buttonReactionRanChicken(client, staleEvent, c, "1002", "1001", "")
 
 	// Verify User 1002 ran chickens on User 1001
 	if !slices.Contains(c.Boosters["1002"].RanChickensOn, "1001") {
@@ -883,7 +883,7 @@ func TestChickenRunInteractionOnStaleMessageRedirects(t *testing.T) {
 	// 2. User 1002 clicks again on the stale message (already ran) -> should still redirect stale message
 	client.Calls = nil
 	client.EditedMessages = nil
-	buttonReactionRanChicken(client, staleEvent, c, "1002", "1001")
+	buttonReactionRanChicken(client, staleEvent, c, "1002", "1001", "")
 
 	hasStaleRedirect := false
 	for _, m := range client.EditedMessages {
@@ -1023,7 +1023,7 @@ func TestChickenRunCompletedGreenBarDoesNotMigrateWithin10Minutes(t *testing.T) 
 
 	// 1. User 1003 completes the final run for 1001 -> 201 turns into green-bar completion notice
 	ev := dctest.ComponentButtonEventFull("100", "101", "201", "1003", fmt.Sprintf("rc_#RanChicken#1001#%s", c.ContractHash))
-	buttonReactionRanChicken(client, ev, c, "1003", "1001")
+	buttonReactionRanChicken(client, ev, c, "1003", "1001", "")
 
 	if !c.Boosters["1001"].CRCompletedShown {
 		t.Fatalf("expected CRCompletedShown to be true after green-bar completion message was shown")
@@ -1112,7 +1112,7 @@ func TestChickenRunExpiredMessageEdit(t *testing.T) {
 
 	// 1. User 1002 clicks RanChicken on expired message 201 -> run is recorded and message is marked expired
 	ev := dctest.ComponentButtonEventFull("100", "101", "201", "1002", "rc_#RanChicken#1001#"+c.ContractHash)
-	buttonReactionRanChicken(client, ev, c, "1002", "1001")
+	buttonReactionRanChicken(client, ev, c, "1002", "1001", "")
 
 	if !slices.Contains(c.Boosters["1002"].RanChickensOn, "1001") {
 		t.Fatalf("expected user 1002 to record run on 1001 even after CR window expired")
@@ -1127,7 +1127,7 @@ func TestChickenRunExpiredMessageEdit(t *testing.T) {
 
 	// 2. User 1002 clicks RanChicken again (already ran) on expired message 201 -> message is still marked expired
 	client.EditedMessages = nil
-	buttonReactionRanChicken(client, ev, c, "1002", "1001")
+	buttonReactionRanChicken(client, ev, c, "1002", "1001", "")
 	if len(client.EditedMessages) != 1 {
 		t.Fatalf("expected 1 edited message on repeat click of expired dialog, got %d", len(client.EditedMessages))
 	}
@@ -1257,5 +1257,115 @@ func TestChickenRunAltSelection(t *testing.T) {
 	}
 	if !strings.Contains(alreadyMsg, "already asked for Chicken Runs") {
 		t.Errorf("expected already asked message, got %q", alreadyMsg)
+	}
+}
+
+func TestRanChickenAltSelectionAndSticky(t *testing.T) {
+	client := dctest.New()
+	c := &Contract{
+		ContractHash: "test-ranchicken-alt-sel",
+		Location: []*LocationData{
+			{GuildID: "100", ChannelID: "101"},
+		},
+		CRMessageIDs: map[string]string{"101": "201"},
+		Order:        []string{"user1", "alt1", "requester1", "requester2"},
+		Boosters: map[string]*Booster{
+			"user1": {
+				UserID:  "user1",
+				Nick:    "Player1",
+				Mention: "<@user1>",
+				Alts:    []string{"alt1"},
+			},
+			"alt1": {
+				UserID:        "alt1",
+				Nick:          "Player1Alt",
+				Mention:       "<@alt1>",
+				AltController: "user1",
+				IsAlt:         true,
+			},
+			"requester1": {
+				UserID:          "requester1",
+				Nick:            "Requester1",
+				Mention:         "<@requester1>",
+				RunChickensTime: time.Now(),
+			},
+			"requester2": {
+				UserID:          "requester2",
+				Nick:            "Requester2",
+				Mention:         "<@requester2>",
+				RunChickensTime: time.Now(),
+			},
+		},
+	}
+
+	// 1. Clicking RanChicken with an alt sends an ephemeral prompt with account buttons + Run for All + Run All Sticky
+	ev := dctest.ComponentButtonEventFull("100", "101", "201", "1001", "rc_#RanChicken#requester1#"+c.ContractHash)
+	buttonReactionRanChicken(client, ev, c, "user1", "requester1", "")
+
+	if slices.Contains(c.Boosters["user1"].RanChickensOn, "requester1") || slices.Contains(c.Boosters["alt1"].RanChickensOn, "requester1") {
+		t.Fatalf("expected neither user1 nor alt1 to be marked yet when ephemeral prompt is shown")
+	}
+
+	// Verify prompt builder directly as well
+	prompt, components := buildRanChickenAltSelectionPrompt(c, "requester1", []string{"user1", "alt1"})
+	if !strings.Contains(prompt, "Requester1") {
+		t.Errorf("expected prompt to mention Requester1, got %q", prompt)
+	}
+	if len(components) != 3 {
+		t.Fatalf("expected 3 layout components (text + account row + all/sticky row), got %d", len(components))
+	}
+	acctRow, ok := components[1].(dc.ActionRow)
+	if !ok || len(acctRow.Components) != 2 {
+		t.Fatalf("expected 2 account buttons, got %#v", components[1])
+	}
+	actionRow, ok := components[2].(dc.ActionRow)
+	if !ok || len(actionRow.Components) != 2 {
+		t.Fatalf("expected 2 action buttons (Run for All, Run All Sticky), got %#v", components[2])
+	}
+	if btn, ok := actionRow.Components[0].(dc.Button); !ok || btn.Label != "Run for All" {
+		t.Errorf("expected first action button to be 'Run for All', got %#v", actionRow.Components[0])
+	}
+	if btn, ok := actionRow.Components[1].(dc.Button); !ok || btn.Label != "Run All Sticky" {
+		t.Errorf("expected second action button to be 'Run All Sticky', got %#v", actionRow.Components[1])
+	}
+
+	// 2. Selecting a specific account (alt1) marks only alt1
+	evAlt := dctest.ComponentButtonEventFull("100", "101", "201", "1001", "rc_#RanChicken#requester1#alt1#"+c.ContractHash)
+	buttonReactionRanChicken(client, evAlt, c, "user1", "requester1", "alt1")
+	if !slices.Contains(c.Boosters["alt1"].RanChickensOn, "requester1") {
+		t.Fatalf("expected alt1 to have requester1 in RanChickensOn")
+	}
+	if slices.Contains(c.Boosters["user1"].RanChickensOn, "requester1") {
+		t.Fatalf("expected user1 NOT to have requester1 in RanChickensOn after selecting alt1")
+	}
+
+	// 3. Clicking RanChicken again when only user1 is left marks user1 directly without prompt
+	buttonReactionRanChicken(client, ev, c, "user1", "requester1", "")
+	if !slices.Contains(c.Boosters["user1"].RanChickensOn, "requester1") {
+		t.Fatalf("expected user1 to be marked directly when only 1 unrun account remains")
+	}
+
+	// 4. Selecting "Run All Sticky" on requester2 marks both and sets RanChickensAllSticky
+	evSticky := dctest.ComponentButtonEventFull("100", "101", "201", "1001", "rc_#RanChicken#requester2#sticky#"+c.ContractHash)
+	buttonReactionRanChicken(client, evSticky, c, "user1", "requester2", "sticky")
+	if !slices.Contains(c.Boosters["user1"].RanChickensOn, "requester2") || !slices.Contains(c.Boosters["alt1"].RanChickensOn, "requester2") {
+		t.Fatalf("expected both user1 and alt1 to be marked for requester2")
+	}
+	if !c.Boosters["user1"].RanChickensAllSticky || !c.Boosters["alt1"].RanChickensAllSticky {
+		t.Fatalf("expected RanChickensAllSticky to be true for both user1 and alt1")
+	}
+
+	// 5. Subsequent RanChicken click with sticky enabled skips ephemeral and marks both
+	c.Boosters["requester3"] = &Booster{
+		UserID:          "requester3",
+		Nick:            "Requester3",
+		Mention:         "<@requester3>",
+		RunChickensTime: time.Now(),
+	}
+	c.Order = append(c.Order, "requester3")
+	ev3 := dctest.ComponentButtonEventFull("100", "101", "201", "1001", "rc_#RanChicken#requester3#"+c.ContractHash)
+	buttonReactionRanChicken(client, ev3, c, "user1", "requester3", "")
+	if !slices.Contains(c.Boosters["user1"].RanChickensOn, "requester3") || !slices.Contains(c.Boosters["alt1"].RanChickensOn, "requester3") {
+		t.Fatalf("expected sticky mode to mark both user1 and alt1 for requester3 without prompt")
 	}
 }
