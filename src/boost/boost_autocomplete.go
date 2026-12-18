@@ -297,12 +297,15 @@ func handleCoopIDAutoComplete(e *dc.AutocompleteEvent, search string) {
 	if !guildstate.GetGuildSettingFlag(e.GuildID(), "coopid_suggestions") {
 		recent := farmerstate.GetRecentCoopIDs(e.UserID())
 
-		choices := make([]dc.Choice[string], 0, len(recent))
+		choices := make([]dc.Choice[string], 0, len(recent)*2)
 		search = strings.ToLower(search)
 		for _, code := range recent {
 			if search == "" || strings.Contains(strings.ToLower(code), search) {
 				salted := code + "-" + randomAlphanumeric(4)
-				choices = append(choices, dc.Choice[string]{Name: salted, Value: salted})
+				choices = append(choices,
+					dc.Choice[string]{Name: code, Value: code},
+					dc.Choice[string]{Name: salted, Value: salted},
+				)
 			}
 		}
 
