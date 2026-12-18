@@ -48,6 +48,7 @@ func TestDisgoLayoutAcceptsEveryTopLevelComponent(t *testing.T) {
 		Section{},
 		Separator{},
 		MediaGallery{},
+		FileDisplay{Name: "x.json"},
 	}
 	for _, component := range topLevel {
 		if got := disgoLayout(component); got == nil {
@@ -81,6 +82,7 @@ func TestDisgoComponentPointers(t *testing.T) {
 		&Section{},
 		&Separator{},
 		&MediaGallery{},
+		&FileDisplay{Name: "x.json"},
 	}
 	for _, component := range containerSubs {
 		if got := disgoContainerSub(component); got == nil {

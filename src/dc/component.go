@@ -156,6 +156,16 @@ type MediaGallery struct {
 
 func (MediaGallery) containerSubComponent() {}
 
+// FileDisplay shows a file attached to the same message. Name is the
+// attachment's filename, matching a File in Message.Files; components v2
+// messages hide attachments that no component references.
+type FileDisplay struct {
+	Name    string
+	Spoiler bool
+}
+
+func (FileDisplay) containerSubComponent() {}
+
 // rawComponent carries a component read back off an existing message. It is
 // opaque: the facade cannot inspect or rebuild it, only send it again
 // unchanged. ComponentEvent.MessageComponentsWithoutActionRows returns these.
@@ -177,6 +187,7 @@ func (ActionRow) layoutComponent()    {}
 func (Section) layoutComponent()      {}
 func (Separator) layoutComponent()    {}
 func (MediaGallery) layoutComponent() {}
+func (FileDisplay) layoutComponent()  {}
 func (rawComponent) layoutComponent() {}
 
 func (ActionRow) containerSubComponent() {}
