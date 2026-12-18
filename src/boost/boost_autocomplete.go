@@ -272,7 +272,7 @@ func LoadEggscapeCoopIDs(filename string) {
 	log.Printf("Loaded %d eggscape coop ID codes", len(loaded.CoopCodes))
 }
 
-const coopSaltChars = "abcdefghijklmnopqrstuvwxyz0123456789"
+const coopSaltChars = "abcdefghjkmnopqrstuvwxyz123456789"
 
 func randomAlphanumeric(n int) string {
 	b := make([]byte, n)
@@ -301,7 +301,8 @@ func handleCoopIDAutoComplete(e *dc.AutocompleteEvent, search string) {
 		search = strings.ToLower(search)
 		for _, code := range recent {
 			if search == "" || strings.Contains(strings.ToLower(code), search) {
-				choices = append(choices, dc.Choice[string]{Name: code, Value: code})
+				salted := code + "-" + randomAlphanumeric(4)
+				choices = append(choices, dc.Choice[string]{Name: salted, Value: salted})
 			}
 		}
 
