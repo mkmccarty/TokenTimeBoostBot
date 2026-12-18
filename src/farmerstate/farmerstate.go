@@ -542,7 +542,7 @@ func stripCoopIDSaltSuffix(coopID string) string {
 		allAlnum := true
 		for i := 0; i < len(suffix); i++ {
 			c := suffix[i]
-			if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+			if (c < 'a' || c > 'z') && (c < '0' || c > '9') {
 				allAlnum = false
 				break
 			}
