@@ -53,6 +53,27 @@ func TestParseFarmerInput(t *testing.T) {
 				{Mention: "<@444555666>"},
 			},
 		},
+		{
+			name:  "space separated guests and mentions",
+			input: "Alice <@987654321> Bob Charlie",
+			want: []ParsedFarmer{
+				{Guest: "Alice"},
+				{Mention: "<@987654321>"},
+				{Guest: "Bob"},
+				{Guest: "Charlie"},
+			},
+		},
+		{
+			name:  "mixed comma and space separated",
+			input: "Alice, Bob Charlie <@123456789>,Dave",
+			want: []ParsedFarmer{
+				{Guest: "Alice"},
+				{Guest: "Bob"},
+				{Guest: "Charlie"},
+				{Mention: "<@123456789>"},
+				{Guest: "Dave"},
+			},
+		},
 	}
 
 	for _, tt := range tests {

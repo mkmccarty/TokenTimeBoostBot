@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/mkmccarty/TokenTimeBoostBot/src/farmerstate"
 
@@ -227,7 +228,7 @@ type ParsedFarmer struct {
 	Guest   string
 }
 
-// ParseFarmerInput splits and categorizes a comma-separated string of farmers
+// ParseFarmerInput splits and categorizes a comma- or whitespace-separated string of farmers
 func ParseFarmerInput(farmerInput string) []ParsedFarmer {
 	var parsed []ParsedFarmer
 	if farmerInput == "" {
@@ -237,12 +238,10 @@ func ParseFarmerInput(farmerInput string) []ParsedFarmer {
 	re := regexp.MustCompile(`>\s*<@`)
 	farmerInput = re.ReplaceAllString(farmerInput, ">, <@")
 
-	farmers := strings.Split(farmerInput, ",")
-	for _, fRaw := range farmers {
-		f := strings.TrimSpace(fRaw)
-		if f == "" {
-			continue
-		}
+	farmers := strings.FieldsFunc(farmerInput, func(r rune) bool {
+		return r == ',' || unicode.IsSpace(r)
+	})
+	for _, f := range farmers {
 		var p ParsedFarmer
 		if _, isMention := parseMentionUserID(f); isMention {
 			p.Mention = f
