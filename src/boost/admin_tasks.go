@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/mkmccarty/TokenTimeBoostBot/src/bottools"
 	"github.com/mkmccarty/TokenTimeBoostBot/src/config"
@@ -124,6 +126,11 @@ var adminTaskList = []adminTaskDef{
 		Name:        "Prune Generated Banners",
 		Description: "Remove old generated banners for expired contracts without active Boost Bot contracts",
 	},
+	{
+		ID:          "mark-all-boosted",
+		Name:        "Mark All Boosted",
+		Description: "Mark all players in the channel's running contract as boosted",
+	},
 }
 
 // SlashAdminTasksCommand returns the /admin-tasks command definition.
@@ -152,6 +159,7 @@ func HandleAdminTasksAutocomplete(e *dc.AutocompleteEvent) {
 	search := strings.ToLower(strings.TrimSpace(focusedValue))
 	isAdminUser := e.UserID() == config.AdminUserID
 	isHome := isHomeGuild(e.GuildID())
+	hasActiveContract := hasActiveContractInChannel(e.ChannelID())
 
 	if focusedName == "param" {
 		taskName, _ := e.OptString("task")
@@ -170,11 +178,22 @@ func HandleAdminTasksAutocomplete(e *dc.AutocompleteEvent) {
 		return
 	}
 
-	choices := filterAdminTaskChoices(isAdminUser, isHome, search)
+	choices := filterAdminTaskChoices(isAdminUser, isHome, hasActiveContract, search)
 	_ = e.RespondChoices(choices)
 }
 
-func filterAdminTaskChoices(isAdminUser, isHome bool, search string) []dc.Choice[string] {
+func hasActiveContractInChannel(channelID string) bool {
+	if channelID == "" {
+		return false
+	}
+	contract := FindContract(channelID)
+	if contract == nil {
+		return false
+	}
+	return contract.State == ContractStateFastrun || contract.State == ContractStateBanker
+}
+
+func filterAdminTaskChoices(isAdminUser, isHome, hasActiveContract bool, search string) []dc.Choice[string] {
 	choices := make([]dc.Choice[string], 0)
 	for _, task := range adminTaskList {
 		if task.ID == "cycle-encryption-key" {
@@ -192,6 +211,9 @@ func filterAdminTaskChoices(isAdminUser, isHome bool, search string) []dc.Choice
 			continue
 		}
 		if task.ID == "regen-complaints" && !isAdminUser {
+			continue
+		}
+		if task.ID == "mark-all-boosted" && !hasActiveContract {
 			continue
 		}
 		if search == "" ||
@@ -423,6 +445,9 @@ func HandleAdminTasksCommand(client dc.Client, e *dc.CommandEvent) {
 		taskKey == "clean-banners" || taskKey == "clean banners" ||
 		taskKey == "prune-generated-banners":
 		handlePruneBannersTask(e)
+	case taskKey == "mark-all-boosted" || taskKey == "mark all boosted" ||
+		taskKey == "boost-all" || taskKey == "boost all":
+		handleMarkAllBoostedTask(client, e)
 	default:
 		_ = e.Followup(dc.Message{
 			Content: fmt.Sprintf("Unknown administrative task: `%s`", taskName),
@@ -750,4 +775,85 @@ func handlePruneBannersTask(e *dc.CommandEvent) {
 		pruned,
 	)
 	_ = e.Followup(dc.Message{Content: responseMsg})
+}
+
+func handleMarkAllBoostedTask(client dc.Client, e *dc.CommandEvent) {
+	contract := FindContract(e.ChannelID())
+	if contract == nil {
+		_ = e.Followup(dc.Message{
+			Content: "❌ No active contract found in this channel.",
+		})
+		return
+	}
+	if contract.State == ContractStateSignup {
+		_ = e.Followup(dc.Message{
+			Content: "❌ The contract in this channel is still in signup and has not started boosting yet.",
+		})
+		return
+	}
+	if contract.State != ContractStateFastrun && contract.State != ContractStateBanker {
+		_ = e.Followup(dc.Message{
+			Content: "❌ The contract in this channel is not currently running.",
+		})
+		return
+	}
+
+	markedCount := markAllPlayersBoosted(client, contract)
+	saveData(contract.ContractHash)
+
+	_ = e.Followup(dc.Message{
+		Content: fmt.Sprintf("✅ Marked %d player(s) as boosted in **%s** (`%s`).", markedCount, contract.Name, contract.CoopID),
+	})
+}
+
+func markAllPlayersBoosted(client dc.Client, contract *Contract) int {
+	if client != nil {
+		setActiveBoostClient(client)
+	}
+
+	now := time.Now()
+	markedCount := 0
+
+	markBooster := func(id string, booster *Booster) {
+		if booster == nil {
+			return
+		}
+		if booster.BoostState != BoostStateBoosted {
+			booster.BoostState = BoostStateBoosted
+			if booster.StartTime.IsZero() {
+				booster.StartTime = now
+			}
+			booster.EndTime = now
+			booster.Duration = now.Sub(booster.StartTime)
+			markedCount++
+		}
+		if !slices.Contains(contract.BoostedOrder, id) {
+			contract.BoostedOrder = append(contract.BoostedOrder, id)
+		}
+	}
+
+	for _, id := range contract.Order {
+		markBooster(id, contract.Boosters[id])
+	}
+	for id, booster := range contract.Boosters {
+		markBooster(id, booster)
+	}
+
+	contract.clearCurrentBooster()
+
+	if len(contract.Order) == contract.CoopSize {
+		changeContractState(contract, ContractStateCompleted)
+		contract.EndTime = now
+		if client != nil {
+			postAdminLogsOnCompletion(client, contract)
+		}
+	} else {
+		changeContractState(contract, ContractStateWaiting)
+	}
+
+	if client != nil {
+		sendNextNotification(client, contract, true)
+	}
+
+	return markedCount
 }

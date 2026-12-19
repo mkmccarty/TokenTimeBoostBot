@@ -1,7 +1,9 @@
 package boost
 
 import (
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/mkmccarty/TokenTimeBoostBot/src/dc"
 )
@@ -166,6 +168,7 @@ func TestAdminTaskListContainsNewTasks(t *testing.T) {
 		"refresh-status-messages":  false,
 		"commit-emojis":            false,
 		"prune-banners":            false,
+		"mark-all-boosted":         false,
 	}
 
 	for _, task := range adminTaskList {
@@ -226,38 +229,164 @@ func TestFilterAdminTaskChoices_EncryptionKeyHiddenByDefault(t *testing.T) {
 	}
 
 	// 1. When search is empty, cycle-encryption-key must NOT appear
-	choicesEmpty := filterAdminTaskChoices(true, true, "")
+	choicesEmpty := filterAdminTaskChoices(true, true, false, "")
 	if hasEncryptionKey(choicesEmpty) {
 		t.Errorf("expected cycle-encryption-key to be hidden when search is empty")
 	}
 
 	// 2. When searching "encrypt", cycle-encryption-key must appear for admin on home guild
-	choicesEncrypt := filterAdminTaskChoices(true, true, "encrypt")
+	choicesEncrypt := filterAdminTaskChoices(true, true, false, "encrypt")
 	if !hasEncryptionKey(choicesEncrypt) {
 		t.Errorf("expected cycle-encryption-key to appear when search matches name")
 	}
 
 	// 3. When searching "cycle", cycle-encryption-key must appear
-	choicesCycle := filterAdminTaskChoices(true, true, "cycle")
+	choicesCycle := filterAdminTaskChoices(true, true, false, "cycle")
 	if !hasEncryptionKey(choicesCycle) {
 		t.Errorf("expected cycle-encryption-key to appear when search matches 'cycle'")
 	}
 
 	// 4. When searching a description-only word ("rotate"), cycle-encryption-key must NOT appear
-	choicesRotate := filterAdminTaskChoices(true, true, "rotate")
+	choicesRotate := filterAdminTaskChoices(true, true, false, "rotate")
 	if hasEncryptionKey(choicesRotate) {
 		t.Errorf("expected cycle-encryption-key to NOT appear when search only matches description")
 	}
 
 	// 5. When not admin or not home guild, cycle-encryption-key must NOT appear even if searching "encrypt"
-	choicesNotAdmin := filterAdminTaskChoices(false, true, "encrypt")
+	choicesNotAdmin := filterAdminTaskChoices(false, true, false, "encrypt")
 	if hasEncryptionKey(choicesNotAdmin) {
 		t.Errorf("expected cycle-encryption-key to be hidden for non-admin")
 	}
 
-	choicesNotHome := filterAdminTaskChoices(true, false, "encrypt")
+	choicesNotHome := filterAdminTaskChoices(true, false, false, "encrypt")
 	if hasEncryptionKey(choicesNotHome) {
 		t.Errorf("expected cycle-encryption-key to be hidden for non-home guild")
+	}
+}
+
+func TestFilterAdminTaskChoices_MarkAllBoostedRequiresActiveContract(t *testing.T) {
+	hasMarkAllBoosted := func(choices []dc.Choice[string]) bool {
+		for _, c := range choices {
+			if c.Value == "mark-all-boosted" {
+				return true
+			}
+		}
+		return false
+	}
+
+	// Hidden when no active contract in channel
+	if hasMarkAllBoosted(filterAdminTaskChoices(true, true, false, "")) {
+		t.Errorf("expected mark-all-boosted to be hidden when no active contract")
+	}
+	if hasMarkAllBoosted(filterAdminTaskChoices(false, false, false, "boost")) {
+		t.Errorf("expected mark-all-boosted to be hidden when no active contract even with matching search")
+	}
+
+	// Visible to all admins when active contract is in channel
+	if !hasMarkAllBoosted(filterAdminTaskChoices(false, false, true, "")) {
+		t.Errorf("expected mark-all-boosted to be visible to all admins when active contract exists")
+	}
+	if !hasMarkAllBoosted(filterAdminTaskChoices(true, true, true, "boost")) {
+		t.Errorf("expected mark-all-boosted to match search when active contract exists")
+	}
+}
+
+func TestHasActiveContractInChannel(t *testing.T) {
+	origContracts := Contracts
+	Contracts = make(map[string]*Contract)
+	defer func() { Contracts = origContracts }()
+
+	const channelID = "test-channel"
+	if hasActiveContractInChannel("") {
+		t.Errorf("expected empty channelID to return false")
+	}
+	if hasActiveContractInChannel(channelID) {
+		t.Errorf("expected channel with no contract to return false")
+	}
+
+	for _, state := range []int{ContractStateSignup, ContractStateWaiting, ContractStateCompleted, ContractStateArchive} {
+		Contracts["hash1"] = &Contract{
+			ContractHash: "hash1",
+			State:        state,
+			Location:     []*LocationData{{ChannelID: channelID}},
+		}
+		if hasActiveContractInChannel(channelID) {
+			t.Errorf("expected state %d to not be an active running contract", state)
+		}
+	}
+
+	for _, state := range []int{ContractStateFastrun, ContractStateBanker} {
+		Contracts["hash1"] = &Contract{
+			ContractHash: "hash1",
+			State:        state,
+			Location:     []*LocationData{{ChannelID: channelID}},
+		}
+		if !hasActiveContractInChannel(channelID) {
+			t.Errorf("expected state %d to be an active running contract", state)
+		}
+	}
+}
+
+func TestMarkAllPlayersBoosted_FullCoop(t *testing.T) {
+	started := time.Now().Add(-5 * time.Minute)
+	contract := &Contract{
+		ContractHash: "hash-full",
+		Name:         "Test Contract",
+		CoopID:       "test-coop",
+		CoopSize:     3,
+		State:        ContractStateFastrun,
+		Order:        []string{"user1", "user2", "user3"},
+		BoostedOrder: []string{"user1"},
+		Boosters: map[string]*Booster{
+			"user1": {UserID: "user1", BoostState: BoostStateBoosted, StartTime: started, EndTime: started.Add(time.Minute)},
+			"user2": {UserID: "user2", BoostState: BoostStateTokenTime, StartTime: started.Add(time.Minute)},
+			"user3": {UserID: "user3", BoostState: BoostStateUnboosted},
+		},
+	}
+
+	marked := markAllPlayersBoosted(nil, contract)
+	if marked != 2 {
+		t.Fatalf("marked = %d, want 2", marked)
+	}
+	if contract.State != ContractStateCompleted {
+		t.Errorf("contract.State = %d, want %d", contract.State, ContractStateCompleted)
+	}
+	if contract.EndTime.IsZero() {
+		t.Errorf("expected contract.EndTime to be set")
+	}
+	for _, id := range contract.Order {
+		if contract.Boosters[id].BoostState != BoostStateBoosted {
+			t.Errorf("booster %s BoostState = %d, want %d", id, contract.Boosters[id].BoostState, BoostStateBoosted)
+		}
+		if !slices.Contains(contract.BoostedOrder, id) {
+			t.Errorf("expected BoostedOrder to contain %s", id)
+		}
+	}
+	if len(contract.BoostedOrder) != 3 {
+		t.Errorf("BoostedOrder len = %d, want 3", len(contract.BoostedOrder))
+	}
+}
+
+func TestMarkAllPlayersBoosted_PartialCoop(t *testing.T) {
+	contract := &Contract{
+		ContractHash: "hash-partial",
+		Name:         "Test Contract",
+		CoopID:       "test-coop",
+		CoopSize:     4,
+		State:        ContractStateBanker,
+		Order:        []string{"user1", "user2"},
+		Boosters: map[string]*Booster{
+			"user1": {UserID: "user1", BoostState: BoostStateTokenTime},
+			"user2": {UserID: "user2", BoostState: BoostStateUnboosted},
+		},
+	}
+
+	marked := markAllPlayersBoosted(nil, contract)
+	if marked != 2 {
+		t.Fatalf("marked = %d, want 2", marked)
+	}
+	if contract.State != ContractStateWaiting {
+		t.Errorf("contract.State = %d, want %d", contract.State, ContractStateWaiting)
 	}
 }
 
