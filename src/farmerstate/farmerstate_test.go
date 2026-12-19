@@ -370,6 +370,14 @@ func TestSetOrderRoleAndGetOrderRole(t *testing.T) {
 		t.Errorf("expected GetOrderHelper to be true when role is Helper")
 	}
 
+	SetOrderRole(userID, "Quant")
+	if got := GetOrderRole(userID); got != "Quant" {
+		t.Errorf("expected GetOrderRole to be Quant, got %q", got)
+	}
+	if GetOrderHelper(userID) {
+		t.Errorf("expected GetOrderHelper to be false when role is Quant")
+	}
+
 	SetOrderRole(userID, "Main")
 	if got := GetOrderRole(userID); got != "" {
 		t.Errorf("expected GetOrderRole to be empty after setting Main, got %q", got)

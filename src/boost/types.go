@@ -206,7 +206,7 @@ type Booster struct {
 	AltController string   // User ID of the controller of this alternate
 	IsAlt         bool     // True if designated as an alternate account in this contract
 	IsHelper      bool     // True if designated as a helper in this contract
-	BoostRole     string   `json:"BoostRole,omitempty"` // Boost order role: "SiaB", "Main" (default/empty), or "Helper"
+	BoostRole     string   `json:"BoostRole,omitempty"` // Boost order role: "SiaB", "Main" (default/empty), "Helper", or "Quant"
 
 	BoostState             int                  // Indicates if current booster
 	TokensReceived         int                  // indicate number of boost tokens
