@@ -300,6 +300,21 @@ func GetCoopStatusUncached(contractID string, coopID string, eeidOverride string
 	return getCoopStatus(contractID, coopID, eeidOverride, true)
 }
 
+// ClearCoopStatusCache removes any in-memory cached coop status entry for the given contract and coop.
+func ClearCoopStatusCache(contractID string, coopID string) {
+	if contractID == "" || coopID == "" {
+		return
+	}
+	cacheID := contractID + ":" + coopID
+	eiDatasMutex.Lock()
+	for k := range eiDatas {
+		if strings.EqualFold(k, cacheID) {
+			delete(eiDatas, k)
+		}
+	}
+	eiDatasMutex.Unlock()
+}
+
 // GetCoopStatusStartTimeAndDuration returns the inferred contract start time and duration
 // in seconds for the given contract and coop.
 func GetCoopStatusStartTimeAndDuration(contractID string, coopID string, eeidOverride string) (time.Time, float64, error) {

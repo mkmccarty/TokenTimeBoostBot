@@ -12,6 +12,7 @@ import (
 
 	"github.com/mkmccarty/TokenTimeBoostBot/src/bottools"
 	"github.com/mkmccarty/TokenTimeBoostBot/src/dc"
+	"github.com/mkmccarty/TokenTimeBoostBot/src/ei"
 	"github.com/mkmccarty/TokenTimeBoostBot/src/farmerstate"
 )
 
@@ -519,6 +520,8 @@ func ChangeContractIDs(client dc.Client, guildID string, channelID string, userI
 	}
 
 	movedToWaitlist := 0
+	oldContractID := contract.ContractID
+	oldCoopID := contract.CoopID
 
 	log.Println("ChangeContractIDs", "ContractID: ", contractID, "CoopID: ", coopID, "GuildID: ", guildID, "ChannelID: ", channelID, "UserID: ", userID, "Order: ", "")
 
@@ -577,6 +580,14 @@ func ChangeContractIDs(client dc.Client, guildID string, channelID string, userI
 		}
 	}
 	if contractID != "" || coopID != "" {
+		ei.ClearCoopStatusCache(oldContractID, oldCoopID)
+		ei.ClearCoopStatusCache(contract.ContractID, contract.CoopID)
+		contract.mutex.Lock()
+		contract.LastAPIDuration = 0
+		for _, b := range contract.Boosters {
+			clearBoosterScheduleData(b)
+		}
+		contract.mutex.Unlock()
 		contract.ThreadRenameFinalized = false
 		AutoUpdateThreadName(client, contract)
 		CheckAndPublishAMQPContractUpdate(contract)

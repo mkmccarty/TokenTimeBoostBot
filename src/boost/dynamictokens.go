@@ -1364,8 +1364,31 @@ type pendingScheduleEdit struct {
 	content string
 }
 
+// clearBoosterScheduleData resets per-run boost schedule and coop_status verification fields on a booster.
+func clearBoosterScheduleData(b *Booster) {
+	if b == nil {
+		return
+	}
+	b.EstDurationOfBoost = 0
+	b.EstEndOfBoost = time.Time{}
+	b.EstRequestChickenRuns = time.Time{}
+	b.BoostScheduleMsgID = ""
+	b.BoostScheduleToken = ""
+	b.BoostScheduleAppID = ""
+	b.BoostScheduleUpdated = false
+	b.BoostVerifyRetries = 0
+	b.VerifiedBoostMulti = 0
+	b.VerifiedBoostIcons = ""
+	b.VerifiedBoostOverride = false
+	b.VerifiedTokensSpent = 0
+	b.VerifiedPopulation = 0
+	b.VerifiedAt = time.Time{}
+	b.LastAPIDuration = 0
+}
+
 // updateActiveBoostScheduleMessages updates the ephemeral boost schedule message for any player
-// in the contract who is currently within their boost time.
+// in the contract who is currently within their boost time, or whose initial schedule message
+// has not yet been updated.
 func updateActiveBoostScheduleMessages(client dc.Client, contract *Contract) {
 	if contract == nil {
 		return
@@ -1376,7 +1399,12 @@ func updateActiveBoostScheduleMessages(client dc.Client, contract *Contract) {
 
 	contract.mutex.Lock()
 	for uid, b := range contract.Boosters {
-		if b == nil || b.BoostState != BoostStateBoosted || b.EstEndOfBoost.IsZero() || !now.Before(b.EstEndOfBoost) {
+		if b == nil || b.BoostState != BoostStateBoosted || b.EstEndOfBoost.IsZero() {
+			continue
+		}
+		withinBoostWindow := now.Before(b.EstEndOfBoost)
+		hasPendingScheduleMsg := !b.BoostScheduleUpdated && b.BoostScheduleMsgID != "" && b.BoostScheduleToken != "" && b.BoostScheduleAppID != ""
+		if !withinBoostWindow && !hasPendingScheduleMsg {
 			continue
 		}
 		boostStart := b.EndTime
@@ -1396,7 +1424,7 @@ func updateActiveBoostScheduleMessages(client dc.Client, contract *Contract) {
 				msgID:   b.BoostScheduleMsgID,
 				content: formatBoostSchedule(contract, b, sched),
 			})
-			if !sched.BoostsVerified && b.BoostVerifyRetries < 5 {
+			if withinBoostWindow && !sched.BoostsVerified && b.BoostVerifyRetries < 5 {
 				b.BoostVerifyRetries++
 				needsRetryVerification = true
 			}
@@ -1903,6 +1931,10 @@ func updateCoopDeflectorsFromStatus(contract *Contract) {
 
 	eeidOverride := ""
 	contract.mutex.Lock()
+	if contract.State == ContractStateArchive {
+		contract.mutex.Unlock()
+		return
+	}
 	for uid := range contract.Boosters {
 		if id := farmerstate.GetMiscSettingString(uid, "encrypted_ei_id"); id != "" {
 			eeidOverride = id

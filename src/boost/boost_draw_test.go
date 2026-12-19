@@ -533,6 +533,102 @@ func TestDrawBoostList_EggIncNameSlashSeparator(t *testing.T) {
 	}
 }
 
+func TestDrawBoostList_OmitDuplicateEggIncName(t *testing.T) {
+	farmerstate.SetEggIncName("user1", "FarmerAlpha")
+	farmerstate.SetEggIncName("user2", "farmer_beta")
+	farmerstate.SetEggIncName("user3", "EggFarmerThree")
+	defer func() {
+		farmerstate.SetEggIncName("user1", "")
+		farmerstate.SetEggIncName("user2", "")
+		farmerstate.SetEggIncName("user3", "")
+	}()
+
+	makeContract := func(state int) *Contract {
+		return &Contract{
+			ContractHash: "dup-name-test-hash",
+			ContractID:   "test-dup-name",
+			CoopID:       "test-coop",
+			State:        state,
+			Style:        ContractStyleFastrun,
+			CreatorID:    []string{"creator-id"},
+			Order:        []string{"user1", "user2", "user3"},
+			Boosters: map[string]*Booster{
+				"user1": {
+					UserID:       "user1",
+					Mention:      "<@user1>",
+					Nick:         "FarmerAlpha",
+					TokensWanted: 6,
+					BoostState:   BoostStateUnboosted,
+				},
+				"user2": {
+					UserID:       "user2",
+					Mention:      "<@user2>",
+					Nick:         `Farmer\_Beta`,
+					TokensWanted: 6,
+					BoostState:   BoostStateUnboosted,
+				},
+				"user3": {
+					UserID:       "user3",
+					Mention:      "<@user3>",
+					Nick:         "FarmerGamma",
+					TokensWanted: 6,
+					BoostState:   BoostStateUnboosted,
+				},
+			},
+			Banker: BankerInfo{
+				CurrentBanker: "user1",
+			},
+			Location: []*LocationData{{GuildID: "g1", ChannelID: "c1"}},
+		}
+	}
+
+	renderText := func(c *Contract) string {
+		var output strings.Builder
+		for _, comp := range DrawBoostList(c) {
+			if td, ok := comp.(dc.TextDisplay); ok {
+				output.WriteString(td.Content)
+			}
+		}
+		return output.String()
+	}
+
+	waitingContent := renderText(makeContract(ContractStateWaiting))
+	if strings.Contains(waitingContent, "FarmerAlpha/FarmerAlpha") {
+		t.Errorf("expected duplicate EggIncName to be omitted for user1, got:\n%s", waitingContent)
+	}
+	if !strings.Contains(waitingContent, "FarmerAlpha") {
+		t.Errorf("expected FarmerAlpha in boost list, got:\n%s", waitingContent)
+	}
+	if strings.Contains(waitingContent, `Farmer\_Beta/farmer_beta`) {
+		t.Errorf("expected case-insensitive/unescaped duplicate EggIncName to be omitted for user2, got:\n%s", waitingContent)
+	}
+	if !strings.Contains(waitingContent, `Farmer\_Beta`) {
+		t.Errorf("expected Farmer\\_Beta in boost list, got:\n%s", waitingContent)
+	}
+	if !strings.Contains(waitingContent, "FarmerGamma/EggFarmerThree") {
+		t.Errorf("expected differing EggIncName to be shown for user3, got:\n%s", waitingContent)
+	}
+
+	signupContent := renderText(makeContract(ContractStateSignup))
+	if strings.Contains(signupContent, "<@user1>/FarmerAlpha") {
+		t.Errorf("expected duplicate EggIncName to be omitted after mention for user1, got:\n%s", signupContent)
+	}
+	if strings.Contains(signupContent, "<@user2>/farmer_beta") {
+		t.Errorf("expected duplicate EggIncName to be omitted after mention for user2, got:\n%s", signupContent)
+	}
+	if !strings.Contains(signupContent, "<@user3>/EggFarmerThree") {
+		t.Errorf("expected differing EggIncName to be shown after mention for user3, got:\n%s", signupContent)
+	}
+
+	completedContent := renderText(makeContract(ContractStateCompleted))
+	if strings.Contains(completedContent, "to our sink FarmerAlpha/FarmerAlpha") {
+		t.Errorf("expected duplicate EggIncName to be omitted in sink line, got:\n%s", completedContent)
+	}
+	if !strings.Contains(completedContent, "to our sink FarmerAlpha") {
+		t.Errorf("expected sink FarmerAlpha in completed boost list, got:\n%s", completedContent)
+	}
+}
+
 func TestDrawBoostList_CustomOrderTEAndIHR(t *testing.T) {
 	renderSignup := func(lines []string) string {
 		contract := &Contract{

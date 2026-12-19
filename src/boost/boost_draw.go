@@ -444,11 +444,7 @@ func DrawBoostListCustom(contract *Contract, compact bool) []dc.LayoutComponent 
 			builder.WriteString("\nNo volunteer sink for this contract, hold your tokens.\n")
 		} else {
 			b := contract.Boosters[contract.Banker.CurrentBanker]
-			var name = b.DisplayName()
-			var einame = farmerstate.GetEggIncName(b.UserID)
-			if einame != "" {
-				name += "/" + einame
-			}
+			name := boosterDisplayNameWithEIName(b, false)
 
 			sinkIcon := getSinkIcon(contract, b, receivedByUser[b.UserID]-sentByUser[b.UserID])
 			fmt.Fprintf(&builder, "\n%s  %s\n", name, sinkIcon)
@@ -661,11 +657,7 @@ func DrawBoostListCustom(contract *Contract, compact bool) []dc.LayoutComponent 
 		sinkID := contract.Banker.CurrentBanker
 		if sinkID != "" {
 			b := contract.Boosters[sinkID]
-			var sinkName = b.DisplayName()
-			var sinkEIName = farmerstate.GetEggIncName(b.UserID)
-			if sinkEIName != "" {
-				sinkName += "/" + sinkEIName
-			}
+			sinkName := boosterDisplayNameWithEIName(b, false)
 			builder.WriteString("##  Send every ")
 			builder.WriteString(tokenStr)
 			builder.WriteString(" to our sink ")
@@ -829,6 +821,25 @@ func buildCompactRange(contract *Contract, order []string, startNum int, endNum 
 	return output
 }
 
+// boosterDisplayNameWithEIName returns the booster's display name (or mention when
+// useMentions is true) with "/<EggIncName>" appended when an in-game name is set
+// and differs from the booster's display name.
+func boosterDisplayNameWithEIName(b *Booster, useMentions bool) string {
+	if b == nil {
+		return ""
+	}
+	displayName := b.DisplayName()
+	name := displayName
+	if useMentions && b.Mention != "" {
+		name = b.Mention
+	}
+	einame := farmerstate.GetEggIncName(b.UserID)
+	if einame != "" && !strings.EqualFold(strings.TrimSpace(bottools.UnescapeDiscordMarkdown(displayName)), strings.TrimSpace(einame)) {
+		name += "/" + einame
+	}
+	return name
+}
+
 func renderBoosterLines(contract *Contract, orderSubset []string, offset int, receivedByUser, sentByUser map[string]int, tvalByUser map[string]float64, now time.Time, useMentions bool, builder *strings.Builder, components *[]dc.LayoutComponent) {
 	activeBoosterID := contract.currentBoosterID()
 	diamond, _, _ := ei.GetBotEmoji("trophy_diamond")
@@ -842,14 +853,7 @@ func renderBoosterLines(contract *Contract, orderSubset []string, offset int, re
 		}
 		var b, ok = contract.Boosters[element]
 		if ok {
-			var name = b.DisplayName()
-			if useMentions && b.Mention != "" {
-				name = b.Mention
-			}
-			var einame = farmerstate.GetEggIncName(b.UserID)
-			if einame != "" {
-				name += "/" + einame
-			}
+			name := boosterDisplayNameWithEIName(b, useMentions)
 			var server = ""
 			var currentStartTime = fmt.Sprintf(" <t:%d:R> ", b.StartTime.Unix())
 			if len(contract.Location) > 1 {
