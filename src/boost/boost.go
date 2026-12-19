@@ -281,6 +281,7 @@ func DeleteContract(client dc.Client, guildID string, channelID string) (string,
 	}
 	contract.mutex.Unlock()
 	saveData(contract.ContractHash)
+	ei.ClearCoopStatusCache(contract.ContractID, contract.CoopID)
 	ContractsMutex.Lock()
 	stopAwayWatch(coopHash)
 	delete(Contracts, coopHash)
@@ -2287,6 +2288,7 @@ func Unboost(client dc.Client, guildID string, channelID string, mention string)
 	booster.Duration = 0
 	booster.StartTime = time.Now()
 	booster.BoostState = BoostStateTokenTime
+	clearBoosterScheduleData(booster)
 	contract.setCurrentBoosterByUserIDWithStart(userID)
 
 	if contract.BoostOrder == ContractOrderTVal {

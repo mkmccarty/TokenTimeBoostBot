@@ -308,3 +308,34 @@ func TestGetCoopStatus_PreservesContractIDCasing(t *testing.T) {
 		t.Fatalf("expected contract ID casing to be preserved as 'One-Wheel-EggR', got %q", receivedContractID)
 	}
 }
+
+func TestClearCoopStatusCache(t *testing.T) {
+	setTestCwd(t)
+	resetCoopStatusCache(t)
+
+	validBody := coopStatusSuccessBody(t)
+	var calls int
+	setAuxbrainServer(t, func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(validBody)
+	})
+
+	if _, _, _, err := GetCoopStatus("contract-clear", "coop-clear", "EI1234567890123456"); err != nil {
+		t.Fatalf("first GetCoopStatus failed: %v", err)
+	}
+	if _, _, _, err := GetCoopStatus("contract-clear", "coop-clear", "EI1234567890123456"); err != nil {
+		t.Fatalf("second GetCoopStatus failed: %v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("expected 1 HTTP call while cached, got %d", calls)
+	}
+
+	ClearCoopStatusCache("CONTRACT-CLEAR", "Coop-Clear")
+	if _, _, _, err := GetCoopStatus("contract-clear", "coop-clear", "EI1234567890123456"); err != nil {
+		t.Fatalf("third GetCoopStatus failed: %v", err)
+	}
+	if calls != 2 {
+		t.Fatalf("expected 2 HTTP calls after ClearCoopStatusCache, got %d", calls)
+	}
+}

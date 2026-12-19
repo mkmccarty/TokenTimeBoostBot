@@ -1502,3 +1502,142 @@ func TestBoostSchedule_UsesVerifiedTokensSpent(t *testing.T) {
 		t.Errorf("expected schedule tokens to use VerifiedTokensSpent (8), got %d", sched.Tokens)
 	}
 }
+
+func TestClearBoosterScheduleData_OnUnboostAndChangeCoopID(t *testing.T) {
+	now := time.Now()
+	client := dctest.New()
+	channelID := "channel-clear-sched"
+	guildID := "guild-clear-sched"
+	userA := "userA"
+
+	contract := &Contract{
+		ContractHash:    "hash-clear-sched",
+		ContractID:      "test-contract",
+		CoopID:          "old-coop",
+		State:           ContractStateFastrun,
+		Style:           ContractFlagFastrun,
+		CoopSize:        4,
+		CreatorID:       []string{userA},
+		Order:           []string{userA},
+		BoostedOrder:    []string{userA},
+		LastAPIDuration: 250 * time.Millisecond,
+		Location: []*LocationData{
+			{GuildID: guildID, ChannelID: channelID},
+		},
+		Boosters: map[string]*Booster{
+			userA: {
+				UserID:                userA,
+				Name:                  "User A",
+				BoostState:            BoostStateBoosted,
+				StartTime:             now.Add(-5 * time.Minute),
+				EndTime:               now.Add(-1 * time.Minute),
+				Duration:              4 * time.Minute,
+				EstDurationOfBoost:    2 * time.Minute,
+				EstEndOfBoost:         now.Add(1 * time.Minute),
+				EstRequestChickenRuns: now,
+				BoostScheduleMsgID:    "msg-1",
+				BoostScheduleToken:    "tok-1",
+				BoostScheduleAppID:    "app-1",
+				BoostScheduleUpdated:  true,
+				BoostVerifyRetries:    2,
+				VerifiedBoostMulti:    4080.0,
+				VerifiedBoostIcons:    "b_tach1000x1h (1h)",
+				VerifiedBoostOverride: true,
+				VerifiedTokensSpent:   6,
+				VerifiedPopulation:    8_910_000_000,
+				VerifiedAt:            now.Add(-4 * time.Minute),
+				LastAPIDuration:       250 * time.Millisecond,
+			},
+		},
+	}
+
+	ContractsMutex.Lock()
+	Contracts[contract.ContractHash] = contract
+	ContractsMutex.Unlock()
+	defer func() {
+		ContractsMutex.Lock()
+		delete(Contracts, contract.ContractHash)
+		ContractsMutex.Unlock()
+	}()
+
+	// 1. Unboost clears all boost schedule & verification fields
+	if err := Unboost(client, guildID, channelID, userA); err != nil {
+		t.Fatalf("Unboost failed: %v", err)
+	}
+	b := contract.Boosters[userA]
+	if b.VerifiedPopulation != 0 || !b.VerifiedAt.IsZero() || b.VerifiedBoostMulti != 0 ||
+		b.VerifiedBoostIcons != "" || b.VerifiedTokensSpent != 0 || b.VerifiedBoostOverride ||
+		!b.EstEndOfBoost.IsZero() || b.BoostScheduleMsgID != "" || b.BoostScheduleUpdated ||
+		b.BoostVerifyRetries != 0 || b.LastAPIDuration != 0 {
+		t.Fatalf("expected Unboost to clear boost schedule data, got %+v", b)
+	}
+
+	// 2. Repopulate stale data, then change coop ID -> clears all boosters' schedule data
+	b.VerifiedPopulation = 5_000_000_000
+	b.VerifiedAt = now.Add(-10 * time.Minute)
+	b.VerifiedBoostMulti = 4080.0
+	b.VerifiedTokensSpent = 4
+	b.EstEndOfBoost = now.Add(2 * time.Minute)
+	b.BoostScheduleMsgID = "msg-2"
+	contract.LastAPIDuration = 150 * time.Millisecond
+
+	if _, err := ChangeContractIDs(client, guildID, channelID, userA, "", "new-coop", ""); err != nil {
+		t.Fatalf("ChangeContractIDs failed: %v", err)
+	}
+	if contract.CoopID != "new-coop" {
+		t.Fatalf("expected CoopID to be 'new-coop', got %q", contract.CoopID)
+	}
+	if contract.LastAPIDuration != 0 {
+		t.Errorf("expected contract LastAPIDuration to be cleared, got %v", contract.LastAPIDuration)
+	}
+	if b.VerifiedPopulation != 0 || !b.VerifiedAt.IsZero() || b.VerifiedBoostMulti != 0 ||
+		b.VerifiedTokensSpent != 0 || !b.EstEndOfBoost.IsZero() || b.BoostScheduleMsgID != "" {
+		t.Fatalf("expected ChangeContractIDs to clear booster schedule data, got %+v", b)
+	}
+}
+
+func TestUpdateActiveBoostScheduleMessages_UpdatesPendingAfterEstEndOfBoost(t *testing.T) {
+	now := time.Now()
+	client := dctest.New()
+	userA := "userA"
+
+	contract := &Contract{
+		ContractHash: "hash-pending-past-end",
+		ContractID:   "test-contract",
+		CoopID:       "test-coop",
+		State:        ContractStateFastrun,
+		CoopSize:     4,
+		Order:        []string{userA},
+		Boosters: map[string]*Booster{
+			userA: {
+				UserID:               userA,
+				Mention:              "<@" + userA + ">",
+				BoostState:           BoostStateBoosted,
+				TokensWanted:         4,
+				EndTime:              now.Add(-2 * time.Hour),
+				EstDurationOfBoost:   1 * time.Minute,
+				EstEndOfBoost:        now.Add(-5 * time.Second), // Boost window elapsed before initial schedule update ran
+				BoostScheduleAppID:   "app-1",
+				BoostScheduleToken:   "tok-1",
+				BoostScheduleMsgID:   "msg-1",
+				BoostScheduleUpdated: false,
+			},
+		},
+	}
+
+	updateActiveBoostScheduleMessages(client, contract)
+
+	b := contract.Boosters[userA]
+	if !b.BoostScheduleUpdated {
+		t.Fatalf("expected pending initial BoostSchedule message to be updated even after EstEndOfBoost")
+	}
+	if len(client.CallsTo("EditFollowupMessage")) != 1 {
+		t.Fatalf("expected 1 followup edit, got %d", len(client.CallsTo("EditFollowupMessage")))
+	}
+
+	// Subsequent calls once BoostScheduleUpdated is true and past EstEndOfBoost should not re-edit.
+	updateActiveBoostScheduleMessages(client, contract)
+	if len(client.CallsTo("EditFollowupMessage")) != 1 {
+		t.Fatalf("expected no additional followup edits after BoostScheduleUpdated is true, got %d", len(client.CallsTo("EditFollowupMessage")))
+	}
+}
