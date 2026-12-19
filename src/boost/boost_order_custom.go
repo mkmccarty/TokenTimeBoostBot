@@ -251,12 +251,14 @@ const (
 	roleConditionSIAB
 	roleConditionMain
 	roleConditionHelper
+	roleConditionQuant
 )
 
 const (
 	RolePrioritySIAB   = 1
 	RolePriorityMain   = 2
 	RolePriorityHelper = 3
+	RolePriorityQuant  = 4
 )
 
 type customCriterion struct {
@@ -601,7 +603,7 @@ func parseArtifactSpecTokens(s string, isCraft bool) (artName ei.ArtifactSpec_Na
 }
 
 func getBoosterDeflectorSlotScore(b *Booster) int {
-	if b == nil {
+	if b == nil || isBoosterQuant(b) {
 		return 0
 	}
 	quality := ""
@@ -647,6 +649,8 @@ func getBoosterRolePriority(b *Booster) int {
 		return RolePrioritySIAB
 	case BoostRoleHelper:
 		return RolePriorityHelper
+	case BoostRoleQuant:
+		return RolePriorityQuant
 	default:
 		return RolePriorityMain
 	}
@@ -658,6 +662,8 @@ func getBoosterRoleString(b *Booster) (string, string) {
 		return BoostRoleSIAB, "blue"
 	case BoostRoleHelper:
 		return BoostRoleHelper, "red"
+	case BoostRoleQuant:
+		return BoostRoleQuant, "yellow"
 	default:
 		return BoostRoleMain, "green"
 	}
@@ -675,6 +681,10 @@ func isBoosterMain(b *Booster) bool {
 	return getBoosterRole(b) == BoostRoleMain
 }
 
+func isBoosterQuant(b *Booster) bool {
+	return getBoosterRole(b) == BoostRoleQuant
+}
+
 func (c customCriterion) matchesRole(b *Booster) bool {
 	var matched bool
 	switch c.targetRole {
@@ -684,6 +694,8 @@ func (c customCriterion) matchesRole(b *Booster) bool {
 		matched = isBoosterMain(b)
 	case roleConditionHelper:
 		matched = isBoosterHelper(b)
+	case roleConditionQuant:
+		matched = isBoosterQuant(b)
 	default:
 		return true
 	}
@@ -714,6 +726,8 @@ func parseCustomCriterion(s string) customCriterion {
 			targetRole = roleConditionMain
 		case "HELPER", "HELPERS", "ALT", "ALTS":
 			targetRole = roleConditionHelper
+		case "QUANT", "QUANTS":
+			targetRole = roleConditionQuant
 		default:
 			targetRole = roleConditionNone
 		}
@@ -1348,8 +1362,10 @@ func evaluateBoosterForCustom(contract *Contract, userID string, signupIdx int, 
 		data.isHelper = prio == RolePriorityHelper
 		switch prio {
 		case RolePrioritySIAB:
-			data.roleScore = 2.0
+			data.roleScore = 3.0
 		case RolePriorityMain:
+			data.roleScore = 2.0
+		case RolePriorityHelper:
 			data.roleScore = 1.0
 		default:
 			data.roleScore = 0.0
@@ -2742,6 +2758,8 @@ func criterionShortName(c customCriterion) string {
 			target = "Main"
 		case roleConditionHelper:
 			target = "Helper"
+		case roleConditionQuant:
+			target = "Quant"
 		}
 		if c.negateRole && target != "Role" {
 			target = "Not " + target

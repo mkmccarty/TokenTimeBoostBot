@@ -2295,3 +2295,62 @@ func TestBuildBoostOrderPreviewMessage_FuzzyHierarchyExplanation(t *testing.T) {
 		t.Errorf("expected preview header to contain %q, got:\n%s", expectedCustomLine, textCompCustom)
 	}
 }
+
+func TestCustomOrderQuantRoleAndDeflectorSlotBypass(t *testing.T) {
+	contract := &Contract{
+		Boosters: map[string]*Booster{
+			"siab": {
+				UserID:    "siab",
+				Name:      "SiaB User",
+				BoostRole: BoostRoleSIAB,
+			},
+			"main": {
+				UserID:    "main",
+				Name:      "Main User",
+				BoostRole: BoostRoleMain,
+			},
+			"helper": {
+				UserID:    "helper",
+				Name:      "Helper User",
+				BoostRole: BoostRoleHelper,
+			},
+			"quantLowTokens": {
+				UserID:       "quantLowTokens",
+				Name:         "Quant Low Tokens",
+				BoostRole:    BoostRoleQuant,
+				TokensWanted: 4,
+				ArtifactSet: ArtifactSet{
+					Artifacts: []ei.Artifact{{Type: "Deflector", Quality: "T4L"}}, // 2 slots, should be bypassed
+				},
+			},
+			"quantHighTokens": {
+				UserID:       "quantHighTokens",
+				Name:         "Quant High Tokens",
+				BoostRole:    BoostRoleQuant,
+				TokensWanted: 8,
+				ArtifactSet: ArtifactSet{
+					Artifacts: []ei.Artifact{{Type: "Deflector", Quality: "T3C"}}, // 0 slots, should not penalize Quant
+				},
+			},
+		},
+	}
+
+	// Verify Role strings: SiaB > Main > Helper > Quant
+	if role, _ := getBoosterRoleString(contract.Boosters["quantLowTokens"]); role != BoostRoleQuant {
+		t.Fatalf("expected Quant role, got %s", role)
+	}
+
+	// Verify Quant players bypass deflector stone sort and fall through to >TOKENS
+	sorted := sortCustomRemaining(
+		contract,
+		[]string{"quantHighTokens", "helper", "quantLowTokens", "main", "siab"},
+		[]string{"<ROLE", "<DEFL_SLOT", ">TOKENS"},
+		false,
+	)
+	want := []string{"siab", "main", "helper", "quantLowTokens", "quantHighTokens"}
+	for i := range want {
+		if sorted[i] != want[i] {
+			t.Fatalf("expected order %v, got %v", want, sorted)
+		}
+	}
+}

@@ -300,7 +300,7 @@ func TestGetSlashBoostOrderRoleCommand_StickyAndRoleOptions(t *testing.T) {
 	if !roleOpt.Required {
 		t.Error("expected 'role' option to be required in 'set' subcommand")
 	}
-	wantChoices := []string{BoostRoleSIAB, BoostRoleMain, BoostRoleHelper}
+	wantChoices := []string{BoostRoleSIAB, BoostRoleMain, BoostRoleHelper, BoostRoleQuant}
 	if len(roleOpt.Choices) != len(wantChoices) {
 		t.Fatalf("expected %d choices for role option, got %d", len(wantChoices), len(roleOpt.Choices))
 	}

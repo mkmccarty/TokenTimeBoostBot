@@ -57,6 +57,7 @@ func GetSlashJoinContractCommand(cmd string) *dc.Command {
 				{Name: "SiaB", Value: BoostRoleSIAB},
 				{Name: "Main", Value: BoostRoleMain},
 				{Name: "Helper", Value: BoostRoleHelper},
+				{Name: "Quant", Value: BoostRoleQuant},
 			},
 		},
 		dc.BoolOption{
