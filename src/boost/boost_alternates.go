@@ -14,6 +14,7 @@ const (
 	BoostRoleSIAB   = "SiaB"
 	BoostRoleMain   = "Main"
 	BoostRoleHelper = "Helper"
+	BoostRoleQuant  = "Quant"
 )
 
 // normalizeBoostRole canonicalizes a boost order role string, defaulting to Main.
@@ -23,6 +24,8 @@ func normalizeBoostRole(role string) string {
 		return BoostRoleSIAB
 	case "HELPER":
 		return BoostRoleHelper
+	case "QUANT":
+		return BoostRoleQuant
 	default:
 		return BoostRoleMain
 	}
@@ -38,6 +41,8 @@ func getBoosterRole(b *Booster) string {
 		return BoostRoleSIAB
 	case "HELPER":
 		return BoostRoleHelper
+	case "QUANT":
+		return BoostRoleQuant
 	case "MAIN":
 		return BoostRoleMain
 	}
@@ -67,6 +72,12 @@ func applyBoosterRole(b *Booster, role string, syncAlt bool) {
 		if syncAlt {
 			b.IsAlt = true
 		}
+	case BoostRoleQuant:
+		b.BoostRole = BoostRoleQuant
+		b.IsHelper = false
+		if syncAlt {
+			b.IsAlt = false
+		}
 	default:
 		b.BoostRole = ""
 		b.IsHelper = false
@@ -78,7 +89,7 @@ func applyBoosterRole(b *Booster, role string, syncAlt bool) {
 
 // GetSlashBoostOrderRoleCommand returns the definition of the /boost-order-role command.
 func GetSlashBoostOrderRoleCommand(cmd string) *dc.Command {
-	command := guildOnlyCommand(cmd, "Manage boost order roles (SiaB, Main, Helper) for farmers")
+	command := guildOnlyCommand(cmd, "Manage boost order roles (SiaB, Main, Helper, Quant) for farmers")
 	command.Options = []dc.Option{
 		dc.SubCommand{
 			Name:        "set",
@@ -86,12 +97,13 @@ func GetSlashBoostOrderRoleCommand(cmd string) *dc.Command {
 			Options: []dc.Option{
 				dc.StringOption{
 					Name:        "role",
-					Description: "Role of farmer in boost order (SiaB, Main, or Helper)",
+					Description: "Role of farmer in boost order (SiaB, Main, Helper, or Quant)",
 					Required:    true,
 					Choices: []dc.Choice[string]{
 						{Name: "SiaB", Value: BoostRoleSIAB},
 						{Name: "Main", Value: BoostRoleMain},
 						{Name: "Helper", Value: BoostRoleHelper},
+						{Name: "Quant", Value: BoostRoleQuant},
 					},
 				},
 				dc.StringOption{
