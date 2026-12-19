@@ -2603,12 +2603,15 @@ func reorderBoosters(contract *Contract) {
 		var siabs []string
 		var mains []string
 		var helpers []string
+		var quants []string
 		for _, name := range contract.Order {
 			switch getBoosterRolePriority(contract.Boosters[name]) {
 			case RolePrioritySIAB:
 				siabs = append(siabs, name)
 			case RolePriorityHelper:
 				helpers = append(helpers, name)
+			case RolePriorityQuant:
+				quants = append(quants, name)
 			default:
 				mains = append(mains, name)
 			}
@@ -2622,7 +2625,10 @@ func reorderBoosters(contract *Contract) {
 		rand.Shuffle(len(helpers), func(i, j int) {
 			helpers[i], helpers[j] = helpers[j], helpers[i]
 		})
-		contract.Order = append(append(siabs, mains...), helpers...)
+		rand.Shuffle(len(quants), func(i, j int) {
+			quants[i], quants[j] = quants[j], quants[i]
+		})
+		contract.Order = append(append(append(siabs, mains...), helpers...), quants...)
 	case ContractOrderELR:
 		type ELRPair struct {
 			Name string

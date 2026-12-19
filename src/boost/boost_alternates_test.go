@@ -1006,3 +1006,71 @@ func TestParseContractFarmerList_SpacesAndCommas(t *testing.T) {
 		t.Errorf("partial match: got matched=%v notFound=%v", matched, notFound)
 	}
 }
+
+func TestHandleBoostOrderRole_QuantFeedbackAndListAndSticky(t *testing.T) {
+	guildID := "9001"
+	channelID := "8099"
+	client := dctest.New().WithGuild(guildID, "Test Guild")
+
+	contract := &Contract{
+		ContractHash: "test-quant-feedback-hash",
+		CreatorID:    []string{"1001"},
+		Style:        ContractOrderSignup,
+		Location:     []*LocationData{{GuildID: guildID, ChannelID: channelID}},
+		Order:        []string{"1001", "1002", "1003", "1004"},
+		Boosters: map[string]*Booster{
+			"1001": {UserID: "1001", Nick: "CoordFarmer", Register: time.Now().Add(-4 * time.Minute)},
+			"1002": {UserID: "1002", Nick: "AlphaFarmer", Register: time.Now().Add(-3 * time.Minute)},
+			"1003": {UserID: "1003", Nick: "BetaFarmer", Register: time.Now().Add(-2 * time.Minute)},
+			"1004": {UserID: "1004", Nick: "GammaFarmer", Register: time.Now().Add(-1 * time.Minute)},
+		},
+	}
+
+	ContractsMutex.Lock()
+	Contracts[contract.ContractHash] = contract
+	ContractsMutex.Unlock()
+	defer func() {
+		ContractsMutex.Lock()
+		delete(Contracts, contract.ContractHash)
+		ContractsMutex.Unlock()
+		farmerstate.SetOrderRole("1002", "")
+		farmerstate.SetOrderRole("1003", "")
+	}()
+
+	// 1. Coordinator designates multiple farmers as Quant with sticky=true
+	eSet, err := newRoleCommandEventFull(guildID, channelID, "1001", "set", "AlphaFarmer, BetaFarmer", true, true, true, BoostRoleQuant)
+	if err != nil {
+		t.Fatalf("failed to create set command event: %v", err)
+	}
+	HandleBoostOrderRoleCommand(client, eSet)
+
+	if eSet.LastFollowup == nil {
+		t.Fatal("expected followup message for /boost-order-role set")
+	}
+	if !strings.Contains(eSet.LastFollowup.Content, "Designated as **Quant** for boost ordering: **AlphaFarmer, BetaFarmer**") {
+		t.Errorf("unexpected set feedback message: %q", eSet.LastFollowup.Content)
+	}
+	if !strings.Contains(eSet.LastFollowup.Content, "Saved as sticky Quant for future contracts.") {
+		t.Errorf("expected sticky Quant confirmation, got: %q", eSet.LastFollowup.Content)
+	}
+	if getBoosterRole(contract.Boosters["1002"]) != BoostRoleQuant || getBoosterRole(contract.Boosters["1003"]) != BoostRoleQuant {
+		t.Errorf("expected 1002 and 1003 to have Quant role")
+	}
+	if farmerstate.GetOrderRole("1002") != BoostRoleQuant || farmerstate.GetOrderRole("1003") != BoostRoleQuant {
+		t.Errorf("expected sticky Quant role in farmerstate for 1002 and 1003")
+	}
+
+	// 2. Verify /boost-order-role list shows Quant section separately from Main
+	eList, err := newRoleCommandEvent(guildID, channelID, "1001", "list", "", false, "")
+	if err != nil {
+		t.Fatalf("failed to create list command event: %v", err)
+	}
+	HandleBoostOrderRoleCommand(client, eList)
+
+	if eList.LastFollowup == nil {
+		t.Fatal("expected followup message for /boost-order-role list")
+	}
+	if !strings.Contains(eList.LastFollowup.Content, "**Quant (2):** AlphaFarmer, BetaFarmer") {
+		t.Errorf("expected Quant (2) in list output, got:\n%s", eList.LastFollowup.Content)
+	}
+}

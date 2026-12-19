@@ -31,7 +31,7 @@ func normalizeBoostRole(role string) string {
 	}
 }
 
-// getBoosterRole returns the effective boost order role for a booster (SiaB, Main, or Helper).
+// getBoosterRole returns the effective boost order role for a booster (SiaB, Main, Helper, or Quant).
 func getBoosterRole(b *Booster) string {
 	if b == nil {
 		return BoostRoleMain
@@ -276,6 +276,11 @@ func HandleBoostOrderRoleCommand(client dc.Client, e *dc.CommandEvent) {
 			if sticky {
 				msg += "\n-# Saved as sticky Helper for future contracts."
 			}
+		case BoostRoleQuant:
+			msg = fmt.Sprintf("✅ Designated as **Quant** for boost ordering: **%s**", strings.Join(assignedNames, ", "))
+			if sticky {
+				msg += "\n-# Saved as sticky Quant for future contracts."
+			}
 		default:
 			msg = fmt.Sprintf("✅ Designated as **Main** for boost ordering: **%s**", strings.Join(assignedNames, ", "))
 			if sticky {
@@ -427,6 +432,7 @@ func HandleBoostOrderRoleCommand(client dc.Client, e *dc.CommandEvent) {
 		var siabs []string
 		var mains []string
 		var helpers []string
+		var quants []string
 		for _, uID := range contract.Order {
 			b := contract.Boosters[uID]
 			if b == nil {
@@ -444,6 +450,8 @@ func HandleBoostOrderRoleCommand(client dc.Client, e *dc.CommandEvent) {
 				siabs = append(siabs, name)
 			case BoostRoleHelper:
 				helpers = append(helpers, name)
+			case BoostRoleQuant:
+				quants = append(quants, name)
 			default:
 				mains = append(mains, name)
 			}
@@ -464,6 +472,11 @@ func HandleBoostOrderRoleCommand(client dc.Client, e *dc.CommandEvent) {
 			fmt.Fprintf(&sb, "**Helpers (%d):** %s\n", len(helpers), strings.Join(helpers, ", "))
 		} else {
 			sb.WriteString("**Helpers (0):** None designated\n")
+		}
+		if len(quants) > 0 {
+			fmt.Fprintf(&sb, "**Quant (%d):** %s\n", len(quants), strings.Join(quants, ", "))
+		} else {
+			sb.WriteString("**Quant (0):** None designated\n")
 		}
 
 		reply(sb.String())

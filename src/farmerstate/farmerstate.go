@@ -448,7 +448,7 @@ func DeleteMiscSettingFlag(userID string, key string) {
 	}
 }
 
-// SetOrderRole sets or removes the sticky boost order role ("SiaB", "Helper", or "Main"/"" to clear) for a farmer.
+// SetOrderRole sets or removes the sticky boost order role ("SiaB", "Helper", "Quant", or "Main"/"" to clear) for a farmer.
 func SetOrderRole(userID string, role string) {
 	switch strings.ToUpper(strings.TrimSpace(role)) {
 	case "SIAB":
@@ -457,19 +457,24 @@ func SetOrderRole(userID string, role string) {
 	case "HELPER":
 		SetMiscSettingString(userID, "OrderRole", "Helper")
 		SetMiscSettingFlag(userID, "OrderHelper", true)
+	case "QUANT":
+		SetMiscSettingString(userID, "OrderRole", "Quant")
+		DeleteMiscSettingFlag(userID, "OrderHelper")
 	default:
 		SetMiscSettingString(userID, "OrderRole", "")
 		DeleteMiscSettingFlag(userID, "OrderHelper")
 	}
 }
 
-// GetOrderRole returns the farmer's sticky boost order role ("SiaB", "Helper", or "" for default Main).
+// GetOrderRole returns the farmer's sticky boost order role ("SiaB", "Helper", "Quant", or "" for default Main).
 func GetOrderRole(userID string) string {
 	switch strings.ToUpper(strings.TrimSpace(GetMiscSettingString(userID, "OrderRole"))) {
 	case "SIAB":
 		return "SiaB"
 	case "HELPER":
 		return "Helper"
+	case "QUANT":
+		return "Quant"
 	}
 	if GetMiscSettingFlag(userID, "OrderHelper") {
 		return "Helper"
