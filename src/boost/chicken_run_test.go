@@ -10,6 +10,7 @@ import (
 
 	"github.com/mkmccarty/TokenTimeBoostBot/src/dc"
 	"github.com/mkmccarty/TokenTimeBoostBot/src/dc/dctest"
+	"github.com/mkmccarty/TokenTimeBoostBot/src/farmerstate"
 )
 
 func TestRanCoopAndBuildChickenRunLists(t *testing.T) {
@@ -1367,5 +1368,53 @@ func TestRanChickenAltSelectionAndSticky(t *testing.T) {
 	buttonReactionRanChicken(client, ev3, c, "user1", "requester3", "")
 	if !slices.Contains(c.Boosters["user1"].RanChickensOn, "requester3") || !slices.Contains(c.Boosters["alt1"].RanChickensOn, "requester3") {
 		t.Fatalf("expected sticky mode to mark both user1 and alt1 for requester3 without prompt")
+	}
+}
+
+func TestBuildCRMessageNormalizesPUAEmoji(t *testing.T) {
+	reqID := "test-cr-pua-user1"
+	otherID := "test-cr-pua-user2"
+	farmerstate.SetMiscSettingString(reqID, "ei_ign", "\ue10c")
+	defer farmerstate.SetMiscSettingString(reqID, "ei_ign", "")
+
+	c := &Contract{
+		ContractHash: "cr-pua-test",
+		PlayStyle:    ContractPlaystyleLeaderboard,
+		Order:        []string{reqID, otherID},
+		Boosters: map[string]*Booster{
+			reqID: {
+				UserID:          reqID,
+				Nick:            "FallbackNick",
+				Mention:         "<@test-cr-pua-user1>",
+				RunChickensTime: time.Now(),
+			},
+			otherID: {
+				UserID:   otherID,
+				UserName: "other",
+				Nick:     "OtherPlayer",
+				Mention:  "<@test-cr-pua-user2>",
+			},
+		},
+	}
+
+	msg, _ := buildCRMessage(c, "")
+	if !strings.Contains(msg.Content, "**👽**") {
+		t.Errorf("expected normalized emoji in header, got: %s", msg.Content)
+	}
+	if len(msg.Embeds) != 1 || !strings.Contains(msg.Embeds[0].Description, "**👽 (0/1)**") {
+		t.Errorf("expected normalized emoji in embed description, got: %+v", msg.Embeds)
+	}
+	if strings.Contains(msg.Content, "\ue10c") || strings.Contains(msg.Embeds[0].Description, "\ue10c") {
+		t.Errorf("did not expect raw PUA rune in CR message")
+	}
+
+	if compText := formatCompletedCRRequestersText(c, []string{reqID}); !strings.Contains(compText, "**👽**") {
+		t.Errorf("expected normalized emoji in completed text, got: %s", compText)
+	}
+
+	c.Boosters[otherID].RanChickensOn = []string{reqID}
+	doneMsg, _ := buildCRMessage(c, "")
+	if len(doneMsg.Embeds) != 1 || !strings.Contains(doneMsg.Embeds[0].Description, "**👽**") {
+		t.Errorf("expected normalized emoji in collapsed completion embed, got: %+v", doneMsg.Embeds)
 	}
 }
