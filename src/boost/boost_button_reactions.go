@@ -869,6 +869,19 @@ func updateCRStateAfterEdit(contract *Contract, msg dc.Message, editSucceeded bo
 	contract.mutex.Unlock()
 }
 
+// resolveCRDisplayName returns the normalized display name for a chicken run requester,
+// preferring their Egg Inc IGN when available and falling back to their contract Nick.
+func resolveCRDisplayName(b *Booster) string {
+	if b == nil {
+		return ""
+	}
+	name := b.Nick
+	if ign := strings.TrimSpace(farmerstate.GetMiscSettingString(b.UserID, "ei_ign")); ign != "" {
+		name = ign
+	}
+	return ei.NormalizePlayerNameForDisplay(name)
+}
+
 // formatCompletedCRRequestersText formats a completion message line for dropped completed requesters.
 func formatCompletedCRRequestersText(contract *Contract, requesterIDs []string) string {
 	if len(requesterIDs) == 0 || contract == nil {
@@ -880,11 +893,7 @@ func formatCompletedCRRequestersText(contract *Contract, requesterIDs []string) 
 		if b == nil {
 			continue
 		}
-		name := b.Nick
-		if ign := farmerstate.GetMiscSettingString(reqID, "ei_ign"); ign != "" {
-			name = ign
-		}
-		names = append(names, fmt.Sprintf("**%s**", name))
+		names = append(names, fmt.Sprintf("**%s**", resolveCRDisplayName(b)))
 	}
 	if len(names) == 0 {
 		return ""
@@ -929,13 +938,7 @@ func buildCRMessage(contract *Contract, roleMention string) (dc.Message, []strin
 			}
 		}
 	}
-	latestName := ""
-	if latestRequester != nil {
-		latestName = latestRequester.Nick
-		if ign := farmerstate.GetMiscSettingString(latestRequester.UserID, "ei_ign"); ign != "" {
-			latestName = ign
-		}
-	}
+	latestName := resolveCRDisplayName(latestRequester)
 
 	worstPct := 0.0
 	var requesterLines []string
@@ -953,10 +956,7 @@ func buildCRMessage(contract *Contract, roleMention string) (dc.Message, []strin
 		if booster == nil {
 			continue
 		}
-		name := booster.Nick
-		if ign := farmerstate.GetMiscSettingString(reqID, "ei_ign"); ign != "" {
-			name = ign
-		}
+		name := resolveCRDisplayName(booster)
 
 		alreadyRun, missing, mentionIDs := buildChickenRunLists(contract, reqID)
 		for _, id := range mentionIDs {
@@ -1045,11 +1045,7 @@ func buildCRMessage(contract *Contract, roleMention string) (dc.Message, []strin
 			if b == nil {
 				continue
 			}
-			name := b.Nick
-			if ign := farmerstate.GetMiscSettingString(reqID, "ei_ign"); ign != "" {
-				name = ign
-			}
-			names = append(names, fmt.Sprintf("**%s**", name))
+			names = append(names, fmt.Sprintf("**%s**", resolveCRDisplayName(b)))
 		}
 
 		var completionMsg string
@@ -1156,10 +1152,7 @@ func buttonReactionCRPing(client dc.Client, e *dc.ComponentEvent, contract *Cont
 	}
 
 	// Resolve requester name
-	requesterName := contract.Boosters[requesterUserID].Nick
-	if ign := farmerstate.GetMiscSettingString(requesterUserID, "ei_ign"); ign != "" {
-		requesterName = ign
-	}
+	requesterName := resolveCRDisplayName(contract.Boosters[requesterUserID])
 
 	// Resolve presser (alt → controller)
 	presserID := cUserID
