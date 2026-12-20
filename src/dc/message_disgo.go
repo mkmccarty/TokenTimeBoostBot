@@ -120,7 +120,7 @@ func (e Embed) disgoEmbed() discord.Embed {
 // type from the filename, which is what Discord does with discordgo's header
 // anyway.
 func (f File) disgoFile() *discord.File {
-	return &discord.File{Name: f.Name, Reader: f.Reader}
+	return &discord.File{Name: f.Name, Description: f.Description, Reader: f.Reader}
 }
 
 // disgoFlags is the flag set every outgoing payload shape shares. Components

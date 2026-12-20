@@ -283,8 +283,10 @@ func TestCheckServerWatchesNotificationsAndDedup(t *testing.T) {
 			gotColleggtibles++
 		case eventsChan:
 			gotEvents++
-			if strings.Contains(msg.Content, "Ultra Research Sale") {
-				t.Errorf("did not expect Ultra event when include_ultra=false, got:\n%s", msg.Content)
+			if len(msg.Files) != 1 || msg.Files[0].Name != "events.png" {
+				t.Errorf("expected events.png attachment, got %+v", msg.Files)
+			} else if strings.Contains(msg.Files[0].Description, "Ultra Research Sale") {
+				t.Errorf("did not expect Ultra event when include_ultra=false, got:\n%s", msg.Files[0].Description)
 			}
 		}
 	}

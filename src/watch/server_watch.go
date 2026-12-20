@@ -391,16 +391,37 @@ func handleServerWatchTest(client dc.Client, e *dc.CommandEvent, guildID string)
 			fmt.Fprintf(&results, "- **colleggtibles** -> <#%s> (colleggtible `%s`)\n", w.ChannelID, eggID)
 
 		case ServerWatchTypeEvents:
-			ev := pickRandomEvent(opts.IncludeUltra)
-			msgText := formatServerEventMessage(ev)
-			if _, sendErr := client.SendMessage(w.ChannelID, dc.Message{
-				Content:        msgText,
-				SuppressEmbeds: true,
-			}); sendErr != nil {
+			events := collectDisplayEvents(true)
+			if len(events) == 0 {
+				events = sampleTestEvents(true)
+			} else {
+				hasUltra := false
+				for _, ev := range events {
+					if ev.Ultra {
+						hasUltra = true
+						break
+					}
+				}
+				if !hasUltra {
+					now := time.Now()
+					events = append(events, ei.EggEvent{
+						ID:         "sample-ultra-earnings",
+						EventType:  "earnings-boost",
+						Message:    "2x Earnings Boost!",
+						Multiplier: 2.0,
+						Ultra:      true,
+						StartTime:  now,
+						EndTime:    now.Add(48 * time.Hour),
+					})
+				}
+			}
+			events = filterAndSortEvents(events, true)
+			msg := buildServerEventsMessage(events)
+			if _, sendErr := client.SendMessage(w.ChannelID, msg); sendErr != nil {
 				fmt.Fprintf(&results, "- **events** (<#%s>): failed to send (`%v`).\n", w.ChannelID, sendErr)
 				continue
 			}
-			fmt.Fprintf(&results, "- **events** -> <#%s> (event `%s`)\n", w.ChannelID, ev.EventType)
+			fmt.Fprintf(&results, "- **events** -> <#%s> (%d event(s))\n", w.ChannelID, len(events))
 		}
 	}
 
@@ -438,31 +459,71 @@ func pickRandomColleggtibleID() (string, bool) {
 	return ids[rand.IntN(len(ids))], true
 }
 
-func pickRandomEvent(includeUltra bool) ei.EggEvent {
+func collectDisplayEvents(includeUltra bool) []ei.EggEvent {
 	ei.EventMutex.Lock()
-	var candidates []ei.EggEvent
-	for _, ev := range ei.EggIncEvents {
-		if ev.ID != "" && (includeUltra || !ev.Ultra) {
-			candidates = append(candidates, ev)
-		}
-	}
+	snapshot := append([]ei.EggEvent(nil), ei.EggIncEvents...)
 	ei.EventMutex.Unlock()
 
-	if len(candidates) > 0 {
-		return candidates[rand.IntN(len(candidates))]
-	}
+	return filterAndSortEvents(snapshot, includeUltra)
+}
 
-	now := time.Now()
-	eventType := watchedEventTypes[rand.IntN(len(watchedEventTypes))]
-	return ei.EggEvent{
-		ID:         "sample-event",
-		EventType:  eventType,
-		Message:    getEventName(eventType),
-		Multiplier: 2.0,
-		Ultra:      false,
-		StartTime:  now,
-		EndTime:    now.Add(24 * time.Hour),
+func filterAndSortEvents(events []ei.EggEvent, includeUltra bool) []ei.EggEvent {
+	var out []ei.EggEvent
+	for _, ev := range events {
+		if ev.ID == "" {
+			continue
+		}
+		if !includeUltra && ev.Ultra {
+			continue
+		}
+		out = append(out, ev)
 	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Ultra != out[j].Ultra {
+			return !out[i].Ultra
+		}
+		if !out[i].StartTime.Equal(out[j].StartTime) {
+			return out[i].StartTime.Before(out[j].StartTime)
+		}
+		return out[i].EventType < out[j].EventType
+	})
+	return out
+}
+
+func sampleTestEvents(includeUltra bool) []ei.EggEvent {
+	now := time.Now()
+	events := []ei.EggEvent{
+		{
+			ID:         "sample-research",
+			EventType:  "research-sale",
+			Message:    "35% off common research!",
+			Multiplier: 0.65,
+			Ultra:      false,
+			StartTime:  now,
+			EndTime:    now.Add(24 * time.Hour),
+		},
+		{
+			ID:         "sample-piggy",
+			EventType:  "piggy-level-up",
+			Message:    "+4 Piggy Level!",
+			Multiplier: 4,
+			Ultra:      false,
+			StartTime:  now,
+			EndTime:    now.Add(24 * time.Hour),
+		},
+	}
+	if includeUltra {
+		events = append([]ei.EggEvent{{
+			ID:         "sample-ultra-earnings",
+			EventType:  "earnings-boost",
+			Message:    "2x Earnings Boost!",
+			Multiplier: 2.0,
+			Ultra:      true,
+			StartTime:  now,
+			EndTime:    now.Add(48 * time.Hour),
+		}}, events...)
+	}
+	return events
 }
 
 func getServerContractEstimateString(contractID string, includeLeggy bool, teOverride []float64) string {
@@ -475,20 +536,43 @@ func getServerContractEstimateString(contractID string, includeLeggy bool, teOve
 	return estimateText
 }
 
-func formatServerEventMessage(ev ei.EggEvent) string {
-	ultraStr := "No (Common)"
-	if ev.Ultra {
-		ultraStr = "Yes (Ultra)"
+func buildServerEventsMessage(events []ei.EggEvent) dc.Message {
+	var altBuilder strings.Builder
+	var fallbackBuilder strings.Builder
+	for _, ev := range events {
+		prefix := ""
+		if ev.Ultra {
+			prefix = "[ULTRA] "
+		}
+		fmt.Fprintf(&altBuilder, "%s%s (%s) — %s to %s\n",
+			prefix, getEventName(ev.EventType), ev.Message,
+			ev.StartTime.UTC().Format("Jan 2 15:04 UTC"),
+			ev.EndTime.UTC().Format("Jan 2 15:04 UTC"))
+		fmt.Fprintf(&fallbackBuilder, "- %s**%s** (%s) — <t:%d:t> to <t:%d:f> (<t:%d:R>)\n",
+			prefix, getEventName(ev.EventType), ev.Message,
+			ev.StartTime.Unix(), ev.EndTime.Unix(), ev.EndTime.Unix())
 	}
-	return fmt.Sprintf("**Event Type:** `%s`\n"+
-		"**Description:** %s\n"+
-		"**Multiplier:** %.2fx\n"+
-		"**Ultra:** %s\n"+
-		"**Starts:** <t:%d:F> (<t:%d:R>)\n"+
-		"**Ends:** <t:%d:F> (<t:%d:R>)\n",
-		ev.EventType, ev.Message, ev.Multiplier, ultraStr,
-		ev.StartTime.Unix(), ev.StartTime.Unix(),
-		ev.EndTime.Unix(), ev.EndTime.Unix())
+
+	altText := strings.TrimSpace(altBuilder.String())
+	if len(altText) > 1024 {
+		altText = altText[:1021] + "..."
+	}
+
+	if imgBytes, err := boost.RenderEventsImage(events, time.Now()); err == nil {
+		return dc.Message{
+			SuppressEmbeds: true,
+			Files: []dc.File{{
+				Name:        "events.png",
+				Description: altText,
+				Reader:      bytes.NewReader(imgBytes),
+			}},
+		}
+	}
+
+	return dc.Message{
+		Content:        fallbackBuilder.String(),
+		SuppressEmbeds: true,
+	}
 }
 
 func parseServerWatchOptions(raw string) ServerWatchOptions {
@@ -676,30 +760,27 @@ func checkServerWatches(client dc.Client, newEggs map[string]bool) {
 			}
 
 		case ServerWatchTypeEvents:
-			for _, ev := range activeEvents {
-				if ev.ID == "" {
-					continue
+			displayEvents := filterAndSortEvents(activeEvents, opts.IncludeUltra)
+			var newEventIDs []string
+			for _, ev := range displayEvents {
+				if !seen[ev.ID] {
+					newEventIDs = append(newEventIDs, ev.ID)
 				}
-				if !opts.IncludeUltra && ev.Ultra {
-					continue
-				}
-				if seen[ev.ID] {
-					continue
-				}
-
-				msgText := formatServerEventMessage(ev)
-
-				if _, sendErr := client.SendMessage(w.ChannelID, dc.Message{
-					Content:        msgText,
-					SuppressEmbeds: true,
-				}); sendErr != nil {
-					log.Printf("server watch: failed to send event %s to guild %s channel %s: %v", ev.ID, w.GuildID, w.ChannelID, sendErr)
-					continue
-				}
-				notifiedIDs = appendNotifiedID(notifiedIDs, seen, ev.ID)
-				updated = true
-				time.Sleep(250 * time.Millisecond)
 			}
+			if len(newEventIDs) == 0 {
+				continue
+			}
+
+			msg := buildServerEventsMessage(displayEvents)
+			if _, sendErr := client.SendMessage(w.ChannelID, msg); sendErr != nil {
+				log.Printf("server watch: failed to send events to guild %s channel %s: %v", w.GuildID, w.ChannelID, sendErr)
+				continue
+			}
+			for _, id := range newEventIDs {
+				notifiedIDs = appendNotifiedID(notifiedIDs, seen, id)
+			}
+			updated = true
+			time.Sleep(250 * time.Millisecond)
 		}
 
 		if updated {
