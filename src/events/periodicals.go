@@ -510,9 +510,53 @@ func GetPeriodicalsFromAPI(client dc.Client) bool {
 		)
 	}
 
+	scheduleEventEndChecks(client, currentEggIncEvents, now)
+
 	go watch.CheckWatches(client)
 
 	return periodicalsReady || newEvents || updatedPredicted > 0
+}
+
+var (
+	scheduledEventEndMu    sync.Mutex
+	scheduledEventEndTimes = make(map[int64]bool)
+)
+
+// scheduleEventEndChecks schedules a periodicals refresh shortly after each active event ends
+// (for example, 30-minute flash events) so follow-up events are detected promptly.
+func scheduleEventEndChecks(client dc.Client, events []ei.EggEvent, now time.Time) {
+	if client == nil {
+		return
+	}
+	scheduledEventEndMu.Lock()
+	defer scheduledEventEndMu.Unlock()
+
+	for _, ev := range events {
+		if ev.EndTime.IsZero() || !ev.EndTime.After(now) {
+			continue
+		}
+		// Skip scheduling beyond 48 hours; daily 9am PT polling handles longer horizons.
+		if ev.EndTime.After(now.Add(48 * time.Hour)) {
+			continue
+		}
+		endUnix := ev.EndTime.Unix()
+		if scheduledEventEndTimes[endUnix] {
+			continue
+		}
+		scheduledEventEndTimes[endUnix] = true
+
+		delay := time.Until(ev.EndTime) + 15*time.Second
+		if delay < 15*time.Second {
+			delay = 15 * time.Second
+		}
+		log.Printf("Scheduled periodicals check after event %s ends in %s", ev.EventType, delay.Round(time.Second))
+		time.AfterFunc(delay, func() {
+			scheduledEventEndMu.Lock()
+			delete(scheduledEventEndTimes, endUnix)
+			scheduledEventEndMu.Unlock()
+			GetPeriodicalsFromAPI(client)
+		})
+	}
 }
 
 var asyncPeriodicalMutex sync.Mutex

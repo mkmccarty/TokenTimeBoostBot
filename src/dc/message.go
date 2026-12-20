@@ -64,6 +64,7 @@ type Embed struct {
 // File is a file attachment carried alongside a Message.
 type File struct {
 	Name        string
+	Description string
 	ContentType string
 	Reader      io.Reader
 }
