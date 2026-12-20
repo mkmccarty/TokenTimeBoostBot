@@ -925,6 +925,11 @@ func renderStatusPage(e dc.InteractionEvent, userID string, page int, showClearC
 				Style:    dc.ButtonSecondary,
 				CustomID: fmt.Sprintf("watch-test-colleggtible#%s", userID),
 			},
+			dc.Button{
+				Label:    "Test Event",
+				Style:    dc.ButtonSecondary,
+				CustomID: fmt.Sprintf("watch-test-event#%s", userID),
+			},
 		}
 		components = append(components, dc.ActionRow{Components: row3})
 	}
@@ -1419,7 +1424,8 @@ func CheckWatches(client dc.Client) {
 	newColleggtibles = nil // Reset list
 	newCollMutex.Unlock()
 
-	go checkServerWatches(client, newEggs)
+	imgCache := newWatchImageCache()
+	go checkServerWatchesWithCache(client, newEggs, imgCache)
 
 	watches := farmerstate.GetAllWatches()
 	if len(watches) == 0 {
@@ -1428,14 +1434,23 @@ func CheckWatches(client dc.Client) {
 
 	// Group matches by user to prevent spamming if multiple matches occur
 	type notification struct {
-		userID      string
-		watchType   string
-		targetID    string
-		contractID  string
-		messageText string
+		userID        string
+		watchType     string
+		targetID      string
+		contractID    string
+		events        []ei.EggEvent
+		matchedEvents []ei.EggEvent
+		deleteTargets []string
+	}
+	type eventUserMatch struct {
+		includeUltra  bool
+		activeEvents  []ei.EggEvent
+		matchedEvents []ei.EggEvent
+		deleteTargets []string
 	}
 
 	var matches []notification
+	eventMatchesByUser := make(map[string]*eventUserMatch)
 
 	for _, w := range watches {
 		if w.WatchType == WatchTypeContract {
@@ -1504,44 +1519,46 @@ func CheckWatches(client dc.Client) {
 				}
 			}
 		} else if w.WatchType == WatchTypeEvent {
-			eventType, includeUltra, _ := parseEventWatchTarget(w.TargetID)
+			eventType, includeUltra, repeat := parseEventWatchTarget(w.TargetID)
 			ei.EventMutex.Lock()
 			activeEvents := append([]ei.EggEvent(nil), ei.EggIncEvents...)
 			ei.EventMutex.Unlock()
 
+			var firedEvents []ei.EggEvent
 			for _, ev := range activeEvents {
 				if ev.EventType == eventType {
 					// Match if we also want ultra, or if it is not an ultra event.
 					match := includeUltra || !ev.Ultra
-					if match {
-						// Check if already notified
-						if markEventNotified(w.UserID, ev.ID) {
-							ultraStr := "No (Common)"
-							if ev.Ultra {
-								ultraStr = "Yes (Ultra)"
-							}
-							msgText := fmt.Sprintf("🔔 **EVENT STARTED!** 🔔\n\n"+
-								"**Event Type:** `%s`\n"+
-								"**Description:** %s\n"+
-								"**Multiplier:** %.2fx\n"+
-								"**Ultra:** %s\n"+
-								"**Starts:** <t:%d:F> (<t:%d:R>)\n"+
-								"**Ends:** <t:%d:F> (<t:%d:R>)\n",
-								ev.EventType, ev.Message, ev.Multiplier, ultraStr,
-								ev.StartTime.Unix(), ev.StartTime.Unix(),
-								ev.EndTime.Unix(), ev.EndTime.Unix())
-
-							matches = append(matches, notification{
-								userID:      w.UserID,
-								watchType:   w.WatchType,
-								targetID:    w.TargetID,
-								messageText: msgText,
-							})
-						}
+					if match && markEventNotified(w.UserID, ev.ID) {
+						firedEvents = append(firedEvents, ev)
 					}
 				}
 			}
+			if len(firedEvents) > 0 {
+				um := eventMatchesByUser[w.UserID]
+				if um == nil {
+					um = &eventUserMatch{activeEvents: activeEvents}
+					eventMatchesByUser[w.UserID] = um
+				}
+				if includeUltra {
+					um.includeUltra = true
+				}
+				um.matchedEvents = append(um.matchedEvents, firedEvents...)
+				if !repeat {
+					um.deleteTargets = append(um.deleteTargets, w.TargetID)
+				}
+			}
 		}
+	}
+
+	for userID, um := range eventMatchesByUser {
+		matches = append(matches, notification{
+			userID:        userID,
+			watchType:     WatchTypeEvent,
+			events:        filterAndSortEvents(um.activeEvents, um.includeUltra),
+			matchedEvents: um.matchedEvents,
+			deleteTargets: um.deleteTargets,
+		})
 	}
 
 	if len(matches) > 0 {
@@ -1580,28 +1597,6 @@ func CheckWatches(client dc.Client) {
 				go func() {
 					defer wg.Done()
 					for m := range jobs {
-						// Get output layout
-						var estimateText string
-						if m.watchType == WatchTypeEvent {
-							estimateText = m.messageText
-						} else if m.targetID == "new" {
-							eggID := m.contractID // stored egg ID in contractID
-							egg, ok := ei.CustomEggMap[eggID]
-							if ok && egg != nil {
-								emojiMarkdown := ei.GetBotEmojiMarkdown(egg.ID)
-								description := strings.Join(egg.DimensionValueString, ",") + " " + egg.DimensionName
-								estimateText = fmt.Sprintf("🆕 **NEW COLLEGGTIBLE DETECTED!** 🆕\n\n"+
-									"**Name:** %s %s\n"+
-									"**Description:** %s\n"+
-									"**Value:** %g\n",
-									emojiMarkdown, egg.Name, description, egg.Value)
-							} else {
-								estimateText = fmt.Sprintf("🆕 **NEW COLLEGGTIBLE DETECTED!** 🆕\n\nEgg ID: `%s`", eggID)
-							}
-						} else {
-							estimateText = boost.GetContractEstimateString(m.contractID, true, false)
-						}
-
 						// Create DM channel
 						channel, err := client.CreateUserChannel(m.userID)
 						if err != nil {
@@ -1609,37 +1604,79 @@ func CheckWatches(client dc.Client) {
 							continue
 						}
 
+						// Get output layout
+						var msg dc.Message
+						switch m.watchType {
+						case WatchTypeEvent:
+							msg = buildServerEventsMessage(m.events, imgCache)
+							if len(m.matchedEvents) > 0 {
+								var parts []string
+								for _, ev := range m.matchedEvents {
+									ultraTag := ""
+									if ev.Ultra {
+										ultraTag = " [ULTRA]"
+									}
+									parts = append(parts, fmt.Sprintf("**%s** (%s)%s", getEventName(ev.EventType), boost.FormatEventGameBadgeText(ev), ultraTag))
+								}
+								label := "Watched Event"
+								if len(parts) > 1 {
+									label = "Watched Events"
+								}
+								header := fmt.Sprintf("🔔 **%s:** %s", label, strings.Join(parts, ", "))
+								if msg.Content != "" {
+									msg.Content = header + "\n" + msg.Content
+								} else {
+									msg.Content = header
+								}
+							}
+						case WatchTypeColleggtible:
+							if m.targetID == "new" {
+								msg = buildNewColleggtibleServerMessage(client, channel.ID, m.contractID, imgCache)
+							} else if c, ok := ei.EggIncContractsAll[m.contractID]; ok {
+								if egg, ok := ei.CustomEggMap[c.EggName]; ok && egg != nil {
+									msg = buildColleggtibleContractWatchMessage(c, egg, true, imgCache)
+								}
+							}
+							if msg.Content == "" && len(msg.Files) == 0 {
+								msg = dc.Message{
+									Content:        boost.GetContractEstimateString(m.contractID, true, false),
+									SuppressEmbeds: true,
+								}
+							}
+						default:
+							msg = dc.Message{
+								Content:        boost.GetContractEstimateString(m.contractID, true, false),
+								SuppressEmbeds: true,
+							}
+						}
+
 						// Send DM with Dismiss and Keep buttons
-						_, err = client.SendMessage(channel.ID, dc.Message{
-							Content:        estimateText,
-							SuppressEmbeds: true,
-							ComponentsV1:   true,
-							Components: []dc.LayoutComponent{
-								dc.ActionRow{
-									Components: []dc.InteractiveComponent{
-										dc.Button{
-											Label:    "Dismiss",
-											Style:    dc.ButtonDanger,
-											CustomID: "watch-dismiss",
-										},
-										dc.Button{
-											Label:    "Keep",
-											Style:    dc.ButtonSuccess,
-											CustomID: "watch-keep",
-										},
+						msg.ComponentsV1 = true
+						msg.Components = []dc.LayoutComponent{
+							dc.ActionRow{
+								Components: []dc.InteractiveComponent{
+									dc.Button{
+										Label:    "Dismiss",
+										Style:    dc.ButtonDanger,
+										CustomID: "watch-dismiss",
+									},
+									dc.Button{
+										Label:    "Keep",
+										Style:    dc.ButtonSuccess,
+										CustomID: "watch-keep",
 									},
 								},
 							},
-						})
+						}
+						_, err = client.SendMessage(channel.ID, msg)
 						if err != nil {
 							log.Printf("watch: failed to send DM message to user %s: %v", m.userID, err)
 						}
 
 						// Clear the watch from DB (unless it is a persistent "new" colleggtible watch or repeating event watch)
 						if m.watchType == WatchTypeEvent {
-							_, _, repeat := parseEventWatchTarget(m.targetID)
-							if !repeat {
-								farmerstate.DeleteWatch(m.userID, m.watchType, m.targetID)
+							for _, targetID := range m.deleteTargets {
+								farmerstate.DeleteWatch(m.userID, m.watchType, targetID)
 							}
 						} else if m.targetID != "new" {
 							farmerstate.DeleteWatch(m.userID, m.watchType, m.targetID)
@@ -1721,41 +1758,121 @@ func HandleTestColleggtible(client dc.Client, e *dc.ComponentEvent) {
 
 	_ = e.Respond(dc.Message{Content: "Testing colleggtible watch DM notification...", Ephemeral: true})
 
-	contractID := "first-contract"
+	var foundContract ei.EggIncContract
+	var foundEgg *ei.EggIncCustomEgg
 	for _, c := range ei.EggIncContracts {
-		if c.Predicted {
+		if c.Predicted || len(c.TargetAmount) == 0 {
 			continue
 		}
-		if _, ok := ei.CustomEggMap[c.EggName]; ok {
-			contractID = c.ID
+		if egg, ok := ei.CustomEggMap[c.EggName]; ok && egg != nil {
+			foundContract = c
+			foundEgg = egg
 			break
 		}
 	}
+	if foundContract.ID == "" {
+		for _, c := range ei.EggIncContractsAll {
+			if c.Predicted || len(c.TargetAmount) == 0 {
+				continue
+			}
+			if egg, ok := ei.CustomEggMap[c.EggName]; ok && egg != nil {
+				foundContract = c
+				foundEgg = egg
+				break
+			}
+		}
+	}
 
-	estimateText := boost.GetContractEstimateString(contractID, true, false)
+	channel, err := client.CreateUserChannel(userID)
+	if err != nil {
+		return
+	}
+
+	var msg dc.Message
+	if foundContract.ID != "" && foundEgg != nil {
+		msg = buildColleggtibleContractWatchMessage(foundContract, foundEgg, true)
+	} else if eggID, ok := pickRandomColleggtibleID(); ok {
+		msg = buildNewColleggtibleServerMessage(client, channel.ID, eggID)
+	} else {
+		msg = dc.Message{
+			Content:        "No colleggtible contracts available to test.",
+			SuppressEmbeds: true,
+		}
+	}
+
+	msg.ComponentsV1 = true
+	msg.Components = []dc.LayoutComponent{
+		dc.ActionRow{
+			Components: []dc.InteractiveComponent{
+				dc.Button{
+					Label:    "Dismiss",
+					Style:    dc.ButtonDanger,
+					CustomID: "watch-dismiss",
+				},
+				dc.Button{
+					Label:    "Keep",
+					Style:    dc.ButtonSuccess,
+					CustomID: "watch-keep",
+				},
+			},
+		},
+	}
+	_, _ = client.SendMessage(channel.ID, msg)
+}
+
+// HandleTestEvent triggers a mock DM notification for an event watch.
+func HandleTestEvent(client dc.Client, e *dc.ComponentEvent) {
+	parts := strings.Split(e.CustomID(), "#")
+	if len(parts) < 2 {
+		return
+	}
+	userID := parts[1]
+
+	clickerID := e.UserID()
+	if !isAuthorizedWatchUser(clickerID, userID, e.ChannelID()) {
+		return
+	}
+
+	_ = e.Respond(dc.Message{Content: "Testing event watch DM notification...", Ephemeral: true})
+
+	displayEvents := collectDisplayEvents(true)
+	if len(displayEvents) == 0 {
+		displayEvents = sampleTestEvents(true)
+	}
+	msg := buildServerEventsMessage(displayEvents)
+	if len(displayEvents) > 0 {
+		ev := displayEvents[0]
+		ultraTag := ""
+		if ev.Ultra {
+			ultraTag = " [ULTRA]"
+		}
+		header := fmt.Sprintf("🔔 **Watched Event:** **%s** (%s)%s", getEventName(ev.EventType), boost.FormatEventGameBadgeText(ev), ultraTag)
+		if msg.Content != "" {
+			msg.Content = header + "\n" + msg.Content
+		} else {
+			msg.Content = header
+		}
+	}
+	msg.ComponentsV1 = true
+	msg.Components = []dc.LayoutComponent{
+		dc.ActionRow{
+			Components: []dc.InteractiveComponent{
+				dc.Button{
+					Label:    "Dismiss",
+					Style:    dc.ButtonDanger,
+					CustomID: "watch-dismiss",
+				},
+				dc.Button{
+					Label:    "Keep",
+					Style:    dc.ButtonSuccess,
+					CustomID: "watch-keep",
+				},
+			},
+		},
+	}
 
 	channel, err := client.CreateUserChannel(userID)
 	if err == nil {
-		_, _ = client.SendMessage(channel.ID, dc.Message{
-			Content:        estimateText,
-			SuppressEmbeds: true,
-			ComponentsV1:   true,
-			Components: []dc.LayoutComponent{
-				dc.ActionRow{
-					Components: []dc.InteractiveComponent{
-						dc.Button{
-							Label:    "Dismiss",
-							Style:    dc.ButtonDanger,
-							CustomID: "watch-dismiss",
-						},
-						dc.Button{
-							Label:    "Keep",
-							Style:    dc.ButtonSuccess,
-							CustomID: "watch-keep",
-						},
-					},
-				},
-			},
-		})
+		_, _ = client.SendMessage(channel.ID, msg)
 	}
 }
