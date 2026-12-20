@@ -415,3 +415,51 @@ func BuildColleggtiblesComponents(backup *ei.Backup, targetUserID string, avatar
 	}
 	return components, files
 }
+
+// FormatColleggtibleSummary returns a concise summary of Farm Delivery and Farm Economy
+// combined maxes, highlighting all eggs sharing the target egg's dimension.
+func FormatColleggtibleSummary(egg *ei.EggIncCustomEgg) string {
+	if egg == nil {
+		return ""
+	}
+	overview := ei.GetColleggtiblesOverview(nil, "")
+	if len(overview.Dimensions) == 0 {
+		return ""
+	}
+
+	var deliveryParts []string
+	var economyParts []string
+	var sameDimLine string
+
+	for _, dim := range overview.Dimensions {
+		entry := fmt.Sprintf("%s: %s", dim.DimensionName, dim.MaxString)
+		if dim.Dimension == egg.Dimension {
+			entry = fmt.Sprintf("**%s: %s**", dim.DimensionName, dim.MaxString)
+
+			var eggTokens []string
+			for _, c := range dim.Colleggtibles {
+				eggTokens = append(eggTokens, fmt.Sprintf("%s %s", ei.FindEggEmoji(c.EggID), c.MaxValueString))
+			}
+			sameDimLine = fmt.Sprintf("-# **%s Combined Max:** **%s** (%s)",
+				dim.DimensionName, dim.MaxString, strings.Join(eggTokens, " · "))
+		}
+
+		if isCoopDeliveryDimension(dim.Dimension) {
+			deliveryParts = append(deliveryParts, entry)
+		} else {
+			economyParts = append(economyParts, entry)
+		}
+	}
+
+	var lines []string
+	if sameDimLine != "" {
+		lines = append(lines, sameDimLine)
+	}
+	if len(deliveryParts) > 0 {
+		lines = append(lines, fmt.Sprintf("-# **Farm Delivery:** %s", strings.Join(deliveryParts, " | ")))
+	}
+	if len(economyParts) > 0 {
+		lines = append(lines, fmt.Sprintf("-# **Farm Economy:** %s", strings.Join(economyParts, " | ")))
+	}
+	return strings.Join(lines, "\n")
+}

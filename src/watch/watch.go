@@ -1409,13 +1409,8 @@ func HandleKeep(e *dc.ComponentEvent) {
 	})
 }
 
-// CheckWatches is called periodically to check watches and send DM notifications if matches are found.
+// CheckWatches is called periodically to check watches and send DM/channel notifications if matches are found.
 func CheckWatches(client dc.Client) {
-	watches := farmerstate.GetAllWatches()
-	if len(watches) == 0 {
-		return
-	}
-
 	newCollMutex.Lock()
 	newEggs := make(map[string]bool)
 	for _, id := range newColleggtibles {
@@ -1423,6 +1418,13 @@ func CheckWatches(client dc.Client) {
 	}
 	newColleggtibles = nil // Reset list
 	newCollMutex.Unlock()
+
+	go checkServerWatches(client, newEggs)
+
+	watches := farmerstate.GetAllWatches()
+	if len(watches) == 0 {
+		return
+	}
 
 	// Group matches by user to prevent spamming if multiple matches occur
 	type notification struct {

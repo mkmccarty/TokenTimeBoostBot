@@ -26,3 +26,11 @@ type LeaderboardConfig struct {
 	ChannelID  string
 	MessageIds sql.NullString
 }
+
+type ServerWatch struct {
+	WatchType   string
+	GuildID     string
+	ChannelID   string
+	OptionsJson sql.NullString
+	NotifiedIds sql.NullString
+}

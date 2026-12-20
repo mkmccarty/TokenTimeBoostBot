@@ -588,3 +588,278 @@ func RenderColleggtiblesImage(overview ei.ColleggtiblesOverview, userName string
 	}
 	return buf.Bytes(), nil
 }
+
+// RenderColleggtibleAlertImage renders a combined showcase card for the target egg
+// followed by the 2-column Farm Delivery and Farm Economy combined max summary.
+func RenderColleggtibleAlertImage(egg *ei.EggIncCustomEgg, contract *ei.EggIncContract) ([]byte, error) {
+	if egg == nil {
+		return nil, fmt.Errorf("egg is nil")
+	}
+
+	badgeFonts := newColleggtibleFontSet(20.0, 18.0)
+	titleFonts := newColleggtibleFontSet(42.0, 36.0)
+	dimFonts := newColleggtibleFontSet(26.0, 22.0)
+	tierFonts := newColleggtibleFontSet(24.0, 20.0)
+	metaFonts := newColleggtibleFontSet(22.0, 19.0)
+
+	colTitleFonts := newColleggtibleFontSet(29.0, 26.0)
+	dimHeaderFonts := newColleggtibleFontSet(26.0, 23.0)
+	eggNameFonts := newColleggtibleFontSet(25.0, 22.0)
+	eggSubFonts := newColleggtibleFontSet(22.0, 19.0)
+
+	overview := ei.GetColleggtiblesOverview(nil, "")
+	var deliveryDims []ei.DimensionBuffSummary
+	var economyDims []ei.DimensionBuffSummary
+	for _, dim := range overview.Dimensions {
+		if isCoopDeliveryDimension(dim.Dimension) {
+			deliveryDims = append(deliveryDims, dim)
+		} else {
+			economyDims = append(economyDims, dim)
+		}
+	}
+
+	const (
+		canvasW      = 860
+		padX         = 20
+		padY         = 20
+		cardPad      = 22
+		iconBoxSz    = 136
+		iconSz       = 112
+		sectionGap   = 16
+		colW         = 400
+		colGap       = 20
+		col1X        = padX
+		col2X        = padX + colW + colGap
+		eggIconSize  = 48
+		dimHeaderH   = 34
+		baseSpacing  = 16
+		cardInternal = 16
+		eggRowH      = 52
+	)
+
+	topCardH := 200
+	if contract != nil {
+		topCardH = 264
+	}
+
+	calcColHeight := func(dims []ei.DimensionBuffSummary) int {
+		h := cardInternal + 40 + 8
+		for i, dim := range dims {
+			h += dimHeaderH + 8
+			h += len(dim.Colleggtibles) * eggRowH
+			if i < len(dims)-1 {
+				h += baseSpacing
+			}
+		}
+		h += cardInternal
+		return h
+	}
+
+	col1BaseH := calcColHeight(deliveryDims)
+	col2BaseH := calcColHeight(economyDims)
+	summaryCardH := max(col1BaseH, col2BaseH, 240)
+	hasSummary := len(deliveryDims) > 0 || len(economyDims) > 0
+
+	canvasH := padY*2 + topCardH
+	if hasSummary {
+		canvasH += sectionGap + summaryCardH
+	}
+
+	img := image.NewRGBA(image.Rect(0, 0, canvasW, canvasH))
+	draw.Draw(img, img.Bounds(), &image.Uniform{colImgBg}, image.Point{}, draw.Src)
+
+	// ==================== Top Featured Egg Card ====================
+	cardRect := image.Rect(padX, padY, canvasW-padX, padY+topCardH)
+	drawRoundedBox(img, cardRect, 14, colImgCardBg, colImgCardBorder)
+
+	accentColor := colImgEconomyGold
+	if isCoopDeliveryDimension(egg.Dimension) {
+		accentColor = colImgDeliveryBlue
+	}
+	drawRoundedBox(img, image.Rect(cardRect.Min.X+1, cardRect.Min.Y+14, cardRect.Min.X+6, cardRect.Max.Y-14), 2, accentColor, nil)
+
+	iconBoxX := cardRect.Min.X + cardPad
+	iconBoxY := cardRect.Min.Y + (topCardH-iconBoxSz)/2
+	if contract != nil {
+		iconBoxY = cardRect.Min.Y + cardPad
+	}
+	iconBoxRect := image.Rect(iconBoxX, iconBoxY, iconBoxX+iconBoxSz, iconBoxY+iconBoxSz)
+	drawRoundedBox(img, iconBoxRect, 14, colImgHeaderBg, colImgHeaderBorder)
+
+	if icon := loadAndScaleEggIcon(egg.ID, iconSz); icon != nil {
+		ix := iconBoxX + (iconBoxSz-iconSz)/2
+		iy := iconBoxY + (iconBoxSz-iconSz)/2
+		draw.Draw(img, image.Rect(ix, iy, ix+iconSz, iy+iconSz), icon, image.Point{}, draw.Over)
+	}
+
+	textX := iconBoxRect.Max.X + 22
+	rightEdge := cardRect.Max.X - cardPad
+	curY := cardRect.Min.Y + cardPad
+
+	badgeText := "NEW COLLEGGTIBLE DETECTED"
+	badgeTextCol := colImgYellow
+	badgeFill := colImgYellowBg
+	badgeBorder := colImgYellowBorder
+	if contract != nil {
+		badgeText = "COLLEGGTIBLE CONTRACT AVAILABLE"
+		badgeTextCol = colImgGreen
+		badgeFill = colImgGreenBg
+		badgeBorder = colImgGreenBorder
+	}
+	badgeW := measureRuneString(badgeFonts.lf, badgeFonts.fallbackFace, badgeText) + 20
+	badgeRect := image.Rect(textX, curY, textX+badgeW, curY+28)
+	drawRoundedBox(img, badgeRect, 6, badgeFill, badgeBorder)
+	drawRuneStringAt(img, badgeFonts.lf, badgeFonts.fallbackFace, badgeText, textX+10, curY+20, badgeTextCol)
+	curY += 38
+
+	drawRuneStringAt(img, titleFonts.lf, titleFonts.fallbackFace, egg.Name, textX, curY+34, colImgWhite)
+	valStr := fmt.Sprintf("Value: %g", egg.Value)
+	valW := measureRuneString(metaFonts.lf, metaFonts.fallbackFace, valStr)
+	drawRuneStringAt(img, metaFonts.lf, metaFonts.fallbackFace, valStr, rightEdge-valW, curY+30, colImgMuted)
+	curY += 48
+
+	dimName := egg.DimensionName
+	if dimName == "" {
+		dimName = ei.GetGameDimensionString(egg.Dimension)
+	}
+	drawRuneStringAt(img, dimFonts.lf, dimFonts.fallbackFace, dimName, textX, curY+22, accentColor)
+	curY += 32
+
+	tierLabels := []string{"10M", "100M", "1B", "10B"}
+	pillX := textX
+	for i, tValStr := range egg.DimensionValueString {
+		label := tValStr
+		if i < len(tierLabels) {
+			label = fmt.Sprintf("%s: %s", tierLabels[i], tValStr)
+		}
+		isLast := i == len(egg.DimensionValueString)-1
+		pillTextCol := colImgHeaderSilver
+		pillBg := colImgHeaderBg
+		pillBorder := colImgHeaderBorder
+		if isLast {
+			pillTextCol = colImgGreen
+			pillBg = colImgGreenBg
+			pillBorder = colImgGreenBorder
+		}
+		pw := measureRuneString(tierFonts.lf, tierFonts.fallbackFace, label) + 16
+		if pillX+pw > rightEdge {
+			break
+		}
+		drawRoundedBox(img, image.Rect(pillX, curY, pillX+pw, curY+30), 6, pillBg, pillBorder)
+		drawRuneStringAt(img, tierFonts.lf, tierFonts.fallbackFace, label, pillX+8, curY+22, pillTextCol)
+		pillX += pw + 8
+	}
+
+	if contract != nil {
+		divY := cardRect.Min.Y + cardPad + iconBoxSz + 16
+		drawHLine(img, cardRect.Min.X+cardPad, rightEdge, divY, 1, colImgDivider)
+
+		cLine1 := fmt.Sprintf("Contract: %s (%s)", contract.Name, contract.ID)
+		drawRuneStringAt(img, dimFonts.lf, dimFonts.fallbackFace, cLine1, cardRect.Min.X+cardPad, divY+30, colImgWhite)
+
+		cLine2 := fmt.Sprintf("%d Farmers  •  %s", contract.MaxCoopSize, bottools.FmtDuration(time.Duration(contract.LengthInSeconds)*time.Second))
+		if !contract.ValidUntil.IsZero() {
+			cLine2 += fmt.Sprintf("  •  Ends %s", contract.ValidUntil.UTC().Format("Jan 2"))
+		}
+		drawRuneStringAt(img, metaFonts.lf, metaFonts.fallbackFace, cLine2, cardRect.Min.X+cardPad, divY+58, colImgMuted)
+	}
+
+	// ==================== Bottom 2-Column Combined Max Summary ====================
+	if hasSummary {
+		colTopY := padY + topCardH + sectionGap
+		renderMaxColumn := func(startX int, colTitle string, colAccent color.Color, dims []ei.DimensionBuffSummary, baseH int) {
+			colRect := image.Rect(startX, colTopY, startX+colW, colTopY+summaryCardH)
+			drawRoundedBox(img, colRect, 12, colImgCardBg, colImgCardBorder)
+
+			accentBarW := 6
+			accentBarH := 26
+			accentBarY := colTopY + cardInternal + 2
+			drawRoundedBox(img, image.Rect(startX+cardInternal, accentBarY, startX+cardInternal+accentBarW, accentBarY+accentBarH), 2, colAccent, nil)
+
+			titleX := startX + cardInternal + accentBarW + 10
+			titleBaseline := colTopY + cardInternal + 24
+			drawRuneStringBoldAt(img, colTitleFonts.lf, colTitleFonts.fallbackFace, colTitle, titleX, titleBaseline, colImgWhite)
+
+			divY := colTopY + cardInternal + 38
+			drawHLine(img, startX+cardInternal, startX+colW-cardInternal, divY, 2, colImgDivider)
+
+			dimSpacing := baseSpacing
+			if len(dims) > 1 && summaryCardH > baseH {
+				extra := (summaryCardH - baseH) / (len(dims) - 1)
+				if extra > 24 {
+					extra = 24
+				}
+				dimSpacing = baseSpacing + extra
+			}
+
+			currentY := divY + 12
+			usableStart := startX + cardInternal
+			usableEnd := startX + colW - cardInternal
+
+			for i, dim := range dims {
+				hasHighlight := false
+				for _, cEgg := range dim.Colleggtibles {
+					if strings.EqualFold(cEgg.EggID, egg.ID) {
+						hasHighlight = true
+						break
+					}
+				}
+
+				dimTitle := strings.ToUpper(dim.DimensionName)
+				drawRuneStringBoldAt(img, dimHeaderFonts.lf, dimHeaderFonts.fallbackFace, dimTitle, usableStart, currentY+24, colImgHeaderSilver)
+
+				buffStr := fmt.Sprintf("%s (Maxed)", dim.MaxString)
+				buffColor := colImgGreen
+				if hasHighlight {
+					buffColor = colImgYellow
+				}
+				buffW := measureRuneString(dimHeaderFonts.lf, dimHeaderFonts.fallbackFace, buffStr)
+				drawRuneStringAt(img, dimHeaderFonts.lf, dimHeaderFonts.fallbackFace, buffStr, usableEnd-buffW, currentY+24, buffColor)
+
+				dimDivY := currentY + dimHeaderH
+				drawHLine(img, usableStart, usableEnd, dimDivY, 2, colImgDivider)
+
+				eggCurrentY := dimDivY + 8
+				for _, cEgg := range dim.Colleggtibles {
+					isHighlighted := strings.EqualFold(cEgg.EggID, egg.ID)
+
+					iconY := eggCurrentY + (eggRowH-eggIconSize)/2
+					if icon := loadAndScaleEggIcon(cEgg.EggID, eggIconSize); icon != nil {
+						iconRect := image.Rect(usableStart+2, iconY, usableStart+2+eggIconSize, iconY+eggIconSize)
+						draw.Draw(img, iconRect, icon, image.Point{}, draw.Over)
+					}
+
+					eTextX := usableStart + 2 + eggIconSize + 12
+					nameColor := colImgWhite
+					valColor := colImgGreen
+					if isHighlighted {
+						nameColor = colImgYellow
+						valColor = colImgYellow
+					}
+					drawRuneStringAt(img, eggNameFonts.lf, eggNameFonts.fallbackFace, cEgg.Name, eTextX, eggCurrentY+34, nameColor)
+
+					valText := fmt.Sprintf("Maxed: %s", cEgg.MaxValueString)
+					valW := measureRuneString(eggSubFonts.lf, eggSubFonts.fallbackFace, valText)
+					drawRuneStringAt(img, eggSubFonts.lf, eggSubFonts.fallbackFace, valText, usableEnd-valW, eggCurrentY+34, valColor)
+
+					eggCurrentY += eggRowH
+				}
+
+				if i < len(dims)-1 {
+					currentY = eggCurrentY + dimSpacing
+				} else {
+					currentY = eggCurrentY
+				}
+			}
+		}
+
+		renderMaxColumn(col1X, "COOP & DELIVERY", colImgDeliveryBlue, deliveryDims, col1BaseH)
+		renderMaxColumn(col2X, "FARM & ECONOMY", colImgEconomyGold, economyDims, col2BaseH)
+	}
+
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
