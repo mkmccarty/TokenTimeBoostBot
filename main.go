@@ -143,6 +143,7 @@ const slashLBPlayer string = "lb"
 const slashChill string = "chill"
 const slashRoll string = "roll"
 const slashWatch string = "watch"
+const slashServerWatch string = "server-watch"
 const slashActAs string = "act-as"
 const slashStatus string = "status"
 const slashGraph string = "graph"
@@ -934,6 +935,11 @@ func setupCommands() {
 		Category:     CmdCategoryStandard,
 		Handler:      watch.HandleWatch,
 		Autocomplete: watch.HandleWatchAutoComplete,
+	})
+	commandRegistry = append(commandRegistry, CommandDef{
+		AppCmd:   watch.GetSlashServerWatchCommand(slashServerWatch),
+		Category: CmdCategoryAdmin,
+		Handler:  func(e *dc.CommandEvent) { watch.HandleServerWatch(botClient(), e) },
 	})
 
 	for _, def := range commandRegistry {

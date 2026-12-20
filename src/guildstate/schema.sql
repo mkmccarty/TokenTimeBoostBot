@@ -18,3 +18,12 @@ CREATE TABLE IF NOT EXISTS guild_coordinator (
     added_at    INTEGER NOT NULL,
     PRIMARY KEY (guild_id, user_id)
 );
+
+CREATE TABLE IF NOT EXISTS server_watch (
+    watch_type   TEXT NOT NULL,
+    guild_id     TEXT NOT NULL,
+    channel_id   TEXT NOT NULL,
+    options_json TEXT,
+    notified_ids TEXT,
+    PRIMARY KEY (watch_type, guild_id)
+);

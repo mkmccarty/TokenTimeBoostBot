@@ -59,6 +59,31 @@ func (q *Queries) DeleteLeaderboardConfig(ctx context.Context, arg DeleteLeaderb
 	return err
 }
 
+const deleteServerWatch = `-- name: DeleteServerWatch :exec
+DELETE FROM server_watch
+WHERE watch_type = ? AND guild_id = ?
+`
+
+type DeleteServerWatchParams struct {
+	WatchType string
+	GuildID   string
+}
+
+func (q *Queries) DeleteServerWatch(ctx context.Context, arg DeleteServerWatchParams) error {
+	_, err := q.db.ExecContext(ctx, deleteServerWatch, arg.WatchType, arg.GuildID)
+	return err
+}
+
+const deleteServerWatchesForGuild = `-- name: DeleteServerWatchesForGuild :exec
+DELETE FROM server_watch
+WHERE guild_id = ?
+`
+
+func (q *Queries) DeleteServerWatchesForGuild(ctx context.Context, guildID string) error {
+	_, err := q.db.ExecContext(ctx, deleteServerWatchesForGuild, guildID)
+	return err
+}
+
 const getAllGuildState = `-- name: GetAllGuildState :many
 SELECT id, value FROM guild_record
 `
@@ -142,6 +167,41 @@ func (q *Queries) GetAllLeaderboardConfigsForGuild(ctx context.Context, guildID 
 			&i.GuildID,
 			&i.ChannelID,
 			&i.MessageIds,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const getAllServerWatches = `-- name: GetAllServerWatches :many
+SELECT watch_type, guild_id, channel_id, options_json, notified_ids
+FROM server_watch
+ORDER BY watch_type, guild_id
+`
+
+func (q *Queries) GetAllServerWatches(ctx context.Context) ([]ServerWatch, error) {
+	rows, err := q.db.QueryContext(ctx, getAllServerWatches)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ServerWatch
+	for rows.Next() {
+		var i ServerWatch
+		if err := rows.Scan(
+			&i.WatchType,
+			&i.GuildID,
+			&i.ChannelID,
+			&i.OptionsJson,
+			&i.NotifiedIds,
 		); err != nil {
 			return nil, err
 		}
@@ -249,6 +309,66 @@ func (q *Queries) GetLeaderboardConfig(ctx context.Context, arg GetLeaderboardCo
 	return i, err
 }
 
+const getServerWatch = `-- name: GetServerWatch :one
+SELECT watch_type, guild_id, channel_id, options_json, notified_ids
+FROM server_watch
+WHERE watch_type = ? AND guild_id = ?
+`
+
+type GetServerWatchParams struct {
+	WatchType string
+	GuildID   string
+}
+
+func (q *Queries) GetServerWatch(ctx context.Context, arg GetServerWatchParams) (ServerWatch, error) {
+	row := q.db.QueryRowContext(ctx, getServerWatch, arg.WatchType, arg.GuildID)
+	var i ServerWatch
+	err := row.Scan(
+		&i.WatchType,
+		&i.GuildID,
+		&i.ChannelID,
+		&i.OptionsJson,
+		&i.NotifiedIds,
+	)
+	return i, err
+}
+
+const getServerWatchesForGuild = `-- name: GetServerWatchesForGuild :many
+SELECT watch_type, guild_id, channel_id, options_json, notified_ids
+FROM server_watch
+WHERE guild_id = ?
+ORDER BY watch_type
+`
+
+func (q *Queries) GetServerWatchesForGuild(ctx context.Context, guildID string) ([]ServerWatch, error) {
+	rows, err := q.db.QueryContext(ctx, getServerWatchesForGuild, guildID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ServerWatch
+	for rows.Next() {
+		var i ServerWatch
+		if err := rows.Scan(
+			&i.WatchType,
+			&i.GuildID,
+			&i.ChannelID,
+			&i.OptionsJson,
+			&i.NotifiedIds,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const insertGuildCoordinator = `-- name: InsertGuildCoordinator :exec
 
 INSERT INTO guild_coordinator (guild_id, user_id, added_by, added_at)
@@ -328,6 +448,23 @@ func (q *Queries) UpdateLeaderboardConfigMessageIDs(ctx context.Context, arg Upd
 	return err
 }
 
+const updateServerWatchNotifiedIDs = `-- name: UpdateServerWatchNotifiedIDs :exec
+UPDATE server_watch
+SET notified_ids = ?
+WHERE watch_type = ? AND guild_id = ?
+`
+
+type UpdateServerWatchNotifiedIDsParams struct {
+	NotifiedIds sql.NullString
+	WatchType   string
+	GuildID     string
+}
+
+func (q *Queries) UpdateServerWatchNotifiedIDs(ctx context.Context, arg UpdateServerWatchNotifiedIDsParams) error {
+	_, err := q.db.ExecContext(ctx, updateServerWatchNotifiedIDs, arg.NotifiedIds, arg.WatchType, arg.GuildID)
+	return err
+}
+
 const upsertLeaderboardConfig = `-- name: UpsertLeaderboardConfig :exec
 
 INSERT INTO leaderboard_config (lb_type, guild_id, channel_id, message_ids)
@@ -352,6 +489,36 @@ func (q *Queries) UpsertLeaderboardConfig(ctx context.Context, arg UpsertLeaderb
 		arg.GuildID,
 		arg.ChannelID,
 		arg.MessageIds,
+	)
+	return err
+}
+
+const upsertServerWatch = `-- name: UpsertServerWatch :exec
+
+INSERT INTO server_watch (watch_type, guild_id, channel_id, options_json, notified_ids)
+VALUES (?, ?, ?, ?, ?)
+ON CONFLICT(watch_type, guild_id) DO UPDATE SET
+    channel_id   = excluded.channel_id,
+    options_json = excluded.options_json,
+    notified_ids = excluded.notified_ids
+`
+
+type UpsertServerWatchParams struct {
+	WatchType   string
+	GuildID     string
+	ChannelID   string
+	OptionsJson sql.NullString
+	NotifiedIds sql.NullString
+}
+
+// --- Server Watch ------------------------------------------------------------
+func (q *Queries) UpsertServerWatch(ctx context.Context, arg UpsertServerWatchParams) error {
+	_, err := q.db.ExecContext(ctx, upsertServerWatch,
+		arg.WatchType,
+		arg.GuildID,
+		arg.ChannelID,
+		arg.OptionsJson,
+		arg.NotifiedIds,
 	)
 	return err
 }

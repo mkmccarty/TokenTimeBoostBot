@@ -79,3 +79,42 @@ ORDER BY added_at ASC;
 
 -- name: DeleteGuildCoordinator :exec
 DELETE FROM guild_coordinator WHERE guild_id = ? AND user_id = ?;
+
+-- --- Server Watch ------------------------------------------------------------
+
+-- name: UpsertServerWatch :exec
+INSERT INTO server_watch (watch_type, guild_id, channel_id, options_json, notified_ids)
+VALUES (?, ?, ?, ?, ?)
+ON CONFLICT(watch_type, guild_id) DO UPDATE SET
+    channel_id   = excluded.channel_id,
+    options_json = excluded.options_json,
+    notified_ids = excluded.notified_ids;
+
+-- name: GetServerWatch :one
+SELECT watch_type, guild_id, channel_id, options_json, notified_ids
+FROM server_watch
+WHERE watch_type = ? AND guild_id = ?;
+
+-- name: GetServerWatchesForGuild :many
+SELECT watch_type, guild_id, channel_id, options_json, notified_ids
+FROM server_watch
+WHERE guild_id = ?
+ORDER BY watch_type;
+
+-- name: GetAllServerWatches :many
+SELECT watch_type, guild_id, channel_id, options_json, notified_ids
+FROM server_watch
+ORDER BY watch_type, guild_id;
+
+-- name: UpdateServerWatchNotifiedIDs :exec
+UPDATE server_watch
+SET notified_ids = ?
+WHERE watch_type = ? AND guild_id = ?;
+
+-- name: DeleteServerWatch :exec
+DELETE FROM server_watch
+WHERE watch_type = ? AND guild_id = ?;
+
+-- name: DeleteServerWatchesForGuild :exec
+DELETE FROM server_watch
+WHERE guild_id = ?;

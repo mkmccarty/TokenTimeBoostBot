@@ -103,3 +103,57 @@ func TestCoordinatorDuplicateInsert(t *testing.T) {
 		t.Error("AddGuildCoordinator() expected error on duplicate, got nil")
 	}
 }
+
+func TestServerWatchCRUD(t *testing.T) {
+	guildID := "guild-sw-1"
+
+	if err := UpsertServerWatch("contracts", guildID, "100", `{"include_leggy":true}`, `["c1"]`); err != nil {
+		t.Fatalf("UpsertServerWatch() error: %v", err)
+	}
+	if err := UpsertServerWatch("events", guildID, "200", `{"include_ultra":false}`, ``); err != nil {
+		t.Fatalf("UpsertServerWatch(events) error: %v", err)
+	}
+
+	got, err := GetServerWatch("contracts", guildID)
+	if err != nil {
+		t.Fatalf("GetServerWatch() error: %v", err)
+	}
+	if got.ChannelID != "100" || got.OptionsJson.String != `{"include_leggy":true}` || got.NotifiedIds.String != `["c1"]` {
+		t.Fatalf("unexpected server watch row: %+v", got)
+	}
+
+	// Upserting the same type+guild replaces the existing watch (single watch per type per server).
+	if err := UpsertServerWatch("contracts", guildID, "101", `{"include_leggy":false}`, `["c1"]`); err != nil {
+		t.Fatalf("UpsertServerWatch(update) error: %v", err)
+	}
+	allForGuild, err := GetServerWatchesForGuild(guildID)
+	if err != nil {
+		t.Fatalf("GetServerWatchesForGuild() error: %v", err)
+	}
+	if len(allForGuild) != 2 {
+		t.Fatalf("expected 2 watches for guild, got %d", len(allForGuild))
+	}
+
+	if err := UpdateServerWatchNotifiedIDs(`["c1","c2"]`, "contracts", guildID); err != nil {
+		t.Fatalf("UpdateServerWatchNotifiedIDs() error: %v", err)
+	}
+	got, _ = GetServerWatch("contracts", guildID)
+	if got.ChannelID != "101" || got.NotifiedIds.String != `["c1","c2"]` {
+		t.Fatalf("unexpected updated server watch row: %+v", got)
+	}
+
+	if err := DeleteServerWatch("contracts", guildID); err != nil {
+		t.Fatalf("DeleteServerWatch() error: %v", err)
+	}
+	if _, err := GetServerWatch("contracts", guildID); err == nil {
+		t.Error("expected error after DeleteServerWatch, got nil")
+	}
+
+	if err := DeleteServerWatchesForGuild(guildID); err != nil {
+		t.Fatalf("DeleteServerWatchesForGuild() error: %v", err)
+	}
+	allForGuild, _ = GetServerWatchesForGuild(guildID)
+	if len(allForGuild) != 0 {
+		t.Errorf("expected 0 watches after DeleteServerWatchesForGuild, got %d", len(allForGuild))
+	}
+}
