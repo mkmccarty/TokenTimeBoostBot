@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mkmccarty/TokenTimeBoostBot/src/boost"
@@ -536,7 +537,53 @@ func getServerContractEstimateString(contractID string, includeLeggy bool, teOve
 	return estimateText
 }
 
-func buildServerEventsMessage(events []ei.EggEvent) dc.Message {
+type cachedWatchImage struct {
+	png []byte
+	err error
+}
+
+type watchImageCache struct {
+	mu     sync.Mutex
+	images map[string]cachedWatchImage
+}
+
+func newWatchImageCache() *watchImageCache {
+	return &watchImageCache{
+		images: make(map[string]cachedWatchImage),
+	}
+}
+
+func (c *watchImageCache) getOrRender(key string, render func() ([]byte, error)) ([]byte, error) {
+	if c == nil {
+		return render()
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if entry, ok := c.images[key]; ok {
+		return entry.png, entry.err
+	}
+	pngBytes, err := render()
+	c.images[key] = cachedWatchImage{png: pngBytes, err: err}
+	return pngBytes, err
+}
+
+func eventsImageCacheKey(events []ei.EggEvent) string {
+	var b strings.Builder
+	for i, ev := range events {
+		if i > 0 {
+			b.WriteByte('|')
+		}
+		b.WriteString(ev.ID)
+	}
+	return "events:" + b.String()
+}
+
+func buildServerEventsMessage(events []ei.EggEvent, cache ...*watchImageCache) dc.Message {
+	var imgCache *watchImageCache
+	if len(cache) > 0 {
+		imgCache = cache[0]
+	}
+
 	var altBuilder strings.Builder
 	var fallbackBuilder strings.Builder
 	for _, ev := range events {
@@ -558,7 +605,10 @@ func buildServerEventsMessage(events []ei.EggEvent) dc.Message {
 		altText = altText[:1021] + "..."
 	}
 
-	if imgBytes, err := boost.RenderEventsImage(events, time.Now()); err == nil {
+	imgBytes, err := imgCache.getOrRender(eventsImageCacheKey(events), func() ([]byte, error) {
+		return boost.RenderEventsImage(events, time.Now())
+	})
+	if err == nil {
 		return dc.Message{
 			SuppressEmbeds: true,
 			Files: []dc.File{{
@@ -650,6 +700,10 @@ func seedNotifiedIDs(watchType string) []string {
 
 // checkServerWatches evaluates all configured server watches and posts notifications to their channels.
 func checkServerWatches(client dc.Client, newEggs map[string]bool) {
+	checkServerWatchesWithCache(client, newEggs, newWatchImageCache())
+}
+
+func checkServerWatchesWithCache(client dc.Client, newEggs map[string]bool, cache *watchImageCache) {
 	watches, err := guildstate.GetAllServerWatches()
 	if err != nil {
 		log.Printf("server watch: failed to load server watches: %v", err)
@@ -712,7 +766,7 @@ func checkServerWatches(client dc.Client, newEggs map[string]bool) {
 				if seen[key] {
 					continue
 				}
-				msg := buildNewColleggtibleServerMessage(client, w.ChannelID, eggID)
+				msg := buildNewColleggtibleServerMessage(client, w.ChannelID, eggID, cache)
 				if _, sendErr := client.SendMessage(w.ChannelID, msg); sendErr != nil {
 					log.Printf("server watch: failed to send new colleggtible %s to guild %s channel %s: %v", eggID, w.GuildID, w.ChannelID, sendErr)
 					continue
@@ -736,20 +790,7 @@ func checkServerWatches(client dc.Client, newEggs map[string]bool) {
 					continue
 				}
 
-				emojiMarkdown := ei.FindEggEmoji(egg.ID)
-				estimateText := boost.GetContractEstimateString(c.ID, false, false)
-				msgText := fmt.Sprintf("🥚 **Colleggtible Contract Available:** %s **%s**\n\n%s",
-					emojiMarkdown, egg.Name, estimateText)
-				msg := dc.Message{
-					Content:        msgText,
-					SuppressEmbeds: true,
-				}
-				if imgBytes, imgErr := boost.RenderColleggtibleAlertImage(egg, &c); imgErr == nil {
-					msg.Files = []dc.File{{
-						Name:   fmt.Sprintf("colleggtible_%s.png", egg.ID),
-						Reader: bytes.NewReader(imgBytes),
-					}}
-				}
+				msg := buildColleggtibleContractWatchMessage(c, egg, false, cache)
 				if _, sendErr := client.SendMessage(w.ChannelID, msg); sendErr != nil {
 					log.Printf("server watch: failed to send colleggtible contract %s to guild %s channel %s: %v", c.ID, w.GuildID, w.ChannelID, sendErr)
 					continue
@@ -771,7 +812,7 @@ func checkServerWatches(client dc.Client, newEggs map[string]bool) {
 				continue
 			}
 
-			msg := buildServerEventsMessage(displayEvents)
+			msg := buildServerEventsMessage(displayEvents, cache)
 			if _, sendErr := client.SendMessage(w.ChannelID, msg); sendErr != nil {
 				log.Printf("server watch: failed to send events to guild %s channel %s: %v", w.GuildID, w.ChannelID, sendErr)
 				continue
@@ -792,7 +833,73 @@ func checkServerWatches(client dc.Client, newEggs map[string]bool) {
 	}
 }
 
-func buildNewColleggtibleServerMessage(client dc.Client, channelID, eggID string) dc.Message {
+func buildColleggtibleAltText(egg *ei.EggIncCustomEgg, contract *ei.EggIncContract) string {
+	if egg == nil {
+		return ""
+	}
+	var sb strings.Builder
+	dimName := egg.DimensionName
+	if dimName == "" {
+		dimName = ei.GetGameDimensionString(egg.Dimension)
+	}
+	fmt.Fprintf(&sb, "%s (%s %s, Value: %g)\n",
+		egg.Name, strings.Join(egg.DimensionValueString, ", "), dimName, egg.Value)
+	if contract != nil {
+		fmt.Fprintf(&sb, "Contract: %s (%s), %d farmers\n",
+			contract.Name, contract.ID, contract.MaxCoopSize)
+	}
+
+	overview := ei.GetColleggtiblesOverview(nil, "")
+	for _, dim := range overview.Dimensions {
+		if dim.Dimension == egg.Dimension {
+			var eggParts []string
+			for _, cEgg := range dim.Colleggtibles {
+				eggParts = append(eggParts, fmt.Sprintf("%s %s", cEgg.Name, cEgg.MaxValueString))
+			}
+			fmt.Fprintf(&sb, "%s Combined Max: %s (%s)\n",
+				dim.DimensionName, dim.MaxString, strings.Join(eggParts, ", "))
+			break
+		}
+	}
+
+	alt := strings.TrimSpace(sb.String())
+	if len(alt) > 1024 {
+		alt = alt[:1021] + "..."
+	}
+	return alt
+}
+
+func buildColleggtibleContractWatchMessage(c ei.EggIncContract, egg *ei.EggIncCustomEgg, includeLeggy bool, cache ...*watchImageCache) dc.Message {
+	var imgCache *watchImageCache
+	if len(cache) > 0 {
+		imgCache = cache[0]
+	}
+	emojiMarkdown := ei.FindEggEmoji(egg.ID)
+	estimateText := boost.GetContractEstimateString(c.ID, includeLeggy, false)
+	msgText := fmt.Sprintf("🥚 **Colleggtible Contract Available:** %s **%s**\n\n%s",
+		emojiMarkdown, egg.Name, estimateText)
+	msg := dc.Message{
+		Content:        msgText,
+		SuppressEmbeds: true,
+	}
+	key := "eggcontract:" + egg.ID + ":" + serverContractKey(c)
+	if imgBytes, imgErr := imgCache.getOrRender(key, func() ([]byte, error) {
+		return boost.RenderColleggtibleAlertImage(egg, &c)
+	}); imgErr == nil {
+		msg.Files = []dc.File{{
+			Name:        fmt.Sprintf("colleggtible_%s.png", egg.ID),
+			Description: buildColleggtibleAltText(egg, &c),
+			Reader:      bytes.NewReader(imgBytes),
+		}}
+	}
+	return msg
+}
+
+func buildNewColleggtibleServerMessage(client dc.Client, channelID, eggID string, cache ...*watchImageCache) dc.Message {
+	var imgCache *watchImageCache
+	if len(cache) > 0 {
+		imgCache = cache[0]
+	}
 	egg, ok := ei.CustomEggMap[eggID]
 	if !ok || egg == nil {
 		return dc.Message{
@@ -803,12 +910,16 @@ func buildNewColleggtibleServerMessage(client dc.Client, channelID, eggID string
 	emojiMarkdown := ei.FindEggEmoji(egg.ID)
 	description := strings.Join(egg.DimensionValueString, ",") + " " + egg.DimensionName
 
-	if imgBytes, imgErr := boost.RenderColleggtibleAlertImage(egg, nil); imgErr == nil {
+	key := "egg:" + egg.ID
+	if imgBytes, imgErr := imgCache.getOrRender(key, func() ([]byte, error) {
+		return boost.RenderColleggtibleAlertImage(egg, nil)
+	}); imgErr == nil {
 		return dc.Message{
 			Content: fmt.Sprintf("🆕 **NEW COLLEGGTIBLE DETECTED!** 🆕\n%s **%s**", emojiMarkdown, egg.Name),
 			Files: []dc.File{{
-				Name:   fmt.Sprintf("colleggtible_%s.png", egg.ID),
-				Reader: bytes.NewReader(imgBytes),
+				Name:        fmt.Sprintf("colleggtible_%s.png", egg.ID),
+				Description: buildColleggtibleAltText(egg, nil),
+				Reader:      bytes.NewReader(imgBytes),
 			}},
 		}
 	}

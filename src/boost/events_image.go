@@ -177,7 +177,8 @@ func drawGradientCapsule(img *image.RGBA, r image.Rectangle, startCol, endCol co
 	}
 }
 
-func formatEventGameBadgeText(ev ei.EggEvent) string {
+// FormatEventGameBadgeText returns the short game-style multiplier/discount label for an event.
+func FormatEventGameBadgeText(ev ei.EggEvent) string {
 	switch ev.EventType {
 	case "research-sale", "hab-sale", "vehicle-sale", "epic-research-sale", "boost-sale", "crafting-sale", "shell-sale":
 		if ev.Multiplier > 0 && ev.Multiplier < 1.0 {
@@ -328,7 +329,7 @@ func RenderEventsImage(events []ei.EggEvent, now time.Time) ([]byte, error) {
 		}
 
 		// Game value text inside the right side of the dark pill (e.g. 2x, +4, 35% OFF)
-		valStr := formatEventGameBadgeText(ev)
+		valStr := FormatEventGameBadgeText(ev)
 		valAreaX := capRect.Max.X + 8
 		valAreaW := pillRect.Max.X - 14 - valAreaX
 		valW := measureRuneString(pillValueFonts.lf, pillValueFonts.fallbackFace, valStr)

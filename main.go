@@ -381,6 +381,7 @@ var (
 		"watch-quiet-cancel":      watch.HandleWatchQuietCancel,
 		"watch-test-contract":     func(e *dc.ComponentEvent) { watch.HandleTestContract(botClient(), e) },
 		"watch-test-colleggtible": func(e *dc.ComponentEvent) { watch.HandleTestColleggtible(botClient(), e) },
+		"watch-test-event":        func(e *dc.ComponentEvent) { watch.HandleTestEvent(botClient(), e) },
 		"watch-vsilos-toggle":     watch.HandleVirtueSilosToggle,
 		"watch-vsilos-qstart":     watch.HandleVirtueSilosQuietSelect,
 		"watch-vsilos-qend":       watch.HandleVirtueSilosQuietSelect,
