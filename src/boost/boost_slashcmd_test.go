@@ -54,23 +54,45 @@ func TestParseFarmerInput(t *testing.T) {
 			},
 		},
 		{
-			name:  "space separated guests and mentions",
-			input: "Alice <@987654321> Bob Charlie",
+			name:  "all mentions no separators at all",
+			input: "<@987654321><@!123456789><@111222333>",
 			want: []ParsedFarmer{
-				{Guest: "Alice"},
 				{Mention: "<@987654321>"},
-				{Guest: "Bob"},
-				{Guest: "Charlie"},
+				{Mention: "<@!123456789>"},
+				{Mention: "<@111222333>"},
 			},
 		},
 		{
-			name:  "mixed comma and space separated",
-			input: "Alice, Bob Charlie <@123456789>,Dave",
+			name:  "all mentions space separated",
+			input: "<@987654321> <@123456789>",
+			want: []ParsedFarmer{
+				{Mention: "<@987654321>"},
+				{Mention: "<@123456789>"},
+			},
+		},
+		{
+			name:  "multi-word guest names preserved with commas",
+			input: "John Doe, Jane Smith",
+			want: []ParsedFarmer{
+				{Guest: "John Doe"},
+				{Guest: "Jane Smith"},
+			},
+		},
+		{
+			name:  "single multi-word guest name not split on space",
+			input: "Alice Bob Charlie",
+			want: []ParsedFarmer{
+				{Guest: "Alice Bob Charlie"},
+			},
+		},
+		{
+			name:  "comma separated guests and unseparated mention segment",
+			input: "Alice, Bob Charlie, <@123456789><@987654321>, Dave",
 			want: []ParsedFarmer{
 				{Guest: "Alice"},
-				{Guest: "Bob"},
-				{Guest: "Charlie"},
+				{Guest: "Bob Charlie"},
 				{Mention: "<@123456789>"},
+				{Mention: "<@987654321>"},
 				{Guest: "Dave"},
 			},
 		},

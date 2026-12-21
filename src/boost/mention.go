@@ -3,6 +3,7 @@ package boost
 import (
 	"regexp"
 	"strings"
+	"unicode"
 )
 
 var mentionEscapeReplacer = strings.NewReplacer(
@@ -36,4 +37,25 @@ func normalizeUserIDInput(value string) string {
 		return userID
 	}
 	return normalizeMentionSyntax(value)
+}
+
+// extractAllMentionsOnly returns all user mentions in value if the string consists
+// solely of user mentions (optionally separated by whitespace, commas, or semicolons).
+func extractAllMentionsOnly(value string) ([]string, bool) {
+	normalized := normalizeMentionSyntax(value)
+	if normalized == "" {
+		return nil, false
+	}
+	matches := userMentionRegex.FindAllString(normalized, -1)
+	if len(matches) == 0 {
+		return nil, false
+	}
+	remainder := userMentionRegex.ReplaceAllString(normalized, "")
+	remainder = strings.TrimFunc(remainder, func(r rune) bool {
+		return unicode.IsSpace(r) || r == ',' || r == ';'
+	})
+	if remainder != "" {
+		return nil, false
+	}
+	return matches, true
 }

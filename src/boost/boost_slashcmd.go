@@ -3,10 +3,8 @@ package boost
 import (
 	"fmt"
 	"log"
-	"regexp"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/mkmccarty/TokenTimeBoostBot/src/farmerstate"
 
@@ -228,27 +226,34 @@ type ParsedFarmer struct {
 	Guest   string
 }
 
-// ParseFarmerInput splits and categorizes a comma- or whitespace-separated string of farmers
+// ParseFarmerInput splits and categorizes a comma-separated string of farmers.
+// If the input (or a comma-separated segment) consists solely of user mentions,
+// mentions are split into individual users regardless of separators.
 func ParseFarmerInput(farmerInput string) []ParsedFarmer {
 	var parsed []ParsedFarmer
-	if farmerInput == "" {
+	if strings.TrimSpace(farmerInput) == "" {
 		return parsed
 	}
-	// Insert commas between mentions that are adjacent or only separated by whitespace
-	re := regexp.MustCompile(`>\s*<@`)
-	farmerInput = re.ReplaceAllString(farmerInput, ">, <@")
-
-	farmers := strings.FieldsFunc(farmerInput, func(r rune) bool {
-		return r == ',' || unicode.IsSpace(r)
-	})
-	for _, f := range farmers {
-		var p ParsedFarmer
-		if _, isMention := parseMentionUserID(f); isMention {
-			p.Mention = f
-		} else {
-			p.Guest = f
+	if mentions, ok := extractAllMentionsOnly(farmerInput); ok {
+		for _, m := range mentions {
+			parsed = append(parsed, ParsedFarmer{Mention: m})
 		}
-		parsed = append(parsed, p)
+		return parsed
+	}
+
+	farmers := strings.Split(farmerInput, ",")
+	for _, fRaw := range farmers {
+		f := strings.TrimSpace(fRaw)
+		if f == "" {
+			continue
+		}
+		if mentions, ok := extractAllMentionsOnly(f); ok {
+			for _, m := range mentions {
+				parsed = append(parsed, ParsedFarmer{Mention: m})
+			}
+			continue
+		}
+		parsed = append(parsed, ParsedFarmer{Guest: f})
 	}
 	return parsed
 }
