@@ -967,16 +967,17 @@ func TestHandleLinkAlternate_DiscordAndGuestAlts(t *testing.T) {
 
 func TestParseContractFarmerList_SpacesAndCommas(t *testing.T) {
 	contract := &Contract{
-		Order: []string{"1001", "1002", "1003", "1004"},
+		Order: []string{"1001", "1002", "1003", "1004", "1005"},
 		Boosters: map[string]*Booster{
 			"1001": {UserID: "1001", Nick: "Alice"},
 			"1002": {UserID: "1002", Nick: "Bob"},
 			"1003": {UserID: "1003", Nick: "Charlie"},
 			"1004": {UserID: "1004", Nick: "John Doe"},
+			"1005": {UserID: "1005", Nick: "John"},
 		},
 	}
 
-	// Space-separated names
+	// Space-separated names (missing commas)
 	matched, notFound := parseContractFarmerList(contract, "Alice Bob Charlie")
 	if !slices.Equal(matched, []string{"1001", "1002", "1003"}) || len(notFound) != 0 {
 		t.Errorf("space-separated names: got matched=%v notFound=%v", matched, notFound)
@@ -986,6 +987,18 @@ func TestParseContractFarmerList_SpacesAndCommas(t *testing.T) {
 	matched, notFound = parseContractFarmerList(contract, "<@1001> <@1002>")
 	if !slices.Equal(matched, []string{"1001", "1002"}) || len(notFound) != 0 {
 		t.Errorf("space-separated mentions: got matched=%v notFound=%v", matched, notFound)
+	}
+
+	// Adjacent mentions with no separators at all
+	matched, notFound = parseContractFarmerList(contract, "<@1001><@!1002><@1003>")
+	if !slices.Equal(matched, []string{"1001", "1002", "1003"}) || len(notFound) != 0 {
+		t.Errorf("unseparated mentions: got matched=%v notFound=%v", matched, notFound)
+	}
+
+	// Mentions with an unknown mention
+	matched, notFound = parseContractFarmerList(contract, "<@1001><@9999>")
+	if !slices.Equal(matched, []string{"1001"}) || !slices.Equal(notFound, []string{"<@9999>"}) {
+		t.Errorf("unseparated mentions with unknown: got matched=%v notFound=%v", matched, notFound)
 	}
 
 	// Space-separated boost numbers
@@ -1000,10 +1013,28 @@ func TestParseContractFarmerList_SpacesAndCommas(t *testing.T) {
 		t.Errorf("mixed commas/spaces with multi-word nick: got matched=%v notFound=%v", matched, notFound)
 	}
 
+	// Missing commas with multi-word nickname (case-insensitive, prefers longest match "John Doe" over "John")
+	matched, notFound = parseContractFarmerList(contract, "john doe alice john")
+	if !slices.Equal(matched, []string{"1004", "1001", "1005"}) || len(notFound) != 0 {
+		t.Errorf("missing commas with multi-word nick: got matched=%v notFound=%v", matched, notFound)
+	}
+
+	// Missing commas mixing mentions and multi-word nicknames
+	matched, notFound = parseContractFarmerList(contract, "<@1001><@1002> john doe")
+	if !slices.Equal(matched, []string{"1001", "1002", "1004"}) || len(notFound) != 0 {
+		t.Errorf("missing commas mentions + multi-word nick: got matched=%v notFound=%v", matched, notFound)
+	}
+
 	// Unknown token reported in notFound
 	matched, notFound = parseContractFarmerList(contract, "Alice Ghost")
 	if !slices.Equal(matched, []string{"1001"}) || !slices.Equal(notFound, []string{"Ghost"}) {
 		t.Errorf("partial match: got matched=%v notFound=%v", matched, notFound)
+	}
+
+	// Multi-word unknown grouped together in notFound
+	matched, notFound = parseContractFarmerList(contract, "Ghost Farmer, Alice")
+	if !slices.Equal(matched, []string{"1001"}) || !slices.Equal(notFound, []string{"Ghost Farmer"}) {
+		t.Errorf("multi-word unknown: got matched=%v notFound=%v", matched, notFound)
 	}
 }
 

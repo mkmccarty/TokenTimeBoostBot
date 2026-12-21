@@ -536,17 +536,30 @@ func matchSingleContractFarmer(contract *Contract, token string) string {
 	return ""
 }
 
+func maxContractBoosterWords(contract *Contract) int {
+	maxWords := 1
+	for uID, b := range contract.Boosters {
+		if b == nil {
+			continue
+		}
+		for _, candidate := range []string{uID, b.Nick, b.Name, b.UserName, b.GlobalName} {
+			if n := len(strings.Fields(candidate)); n > maxWords {
+				maxWords = n
+			}
+		}
+	}
+	return maxWords
+}
+
 // parseContractFarmerList extracts userIDs in the contract matching the input string.
-// Farmers can be separated by commas, semicolons, newlines, or spaces.
+// Farmers are primarily separated by commas (as well as semicolons, newlines, or tabs).
+// If the input (or a segment) consists solely of mentions, mentions are split regardless
+// of separators. When commas are omitted, non-mentions are matched case-insensitively
+// against the known boosters on the contract (preferring longest multi-word matches).
 func parseContractFarmerList(contract *Contract, input string) ([]string, []string) {
 	if contract == nil {
 		return nil, nil
 	}
-
-	// First split by comma, semicolon, newline, tab (preserving spaces so multi-word nicks match first)
-	chunks := strings.FieldsFunc(input, func(r rune) bool {
-		return r == ',' || r == ';' || r == '\n' || r == '\r' || r == '\t'
-	})
 
 	var matchedIDs []string
 	var notFound []string
@@ -561,9 +574,30 @@ func parseContractFarmerList(contract *Contract, input string) ([]string, []stri
 		}
 	}
 
+	if mentions, ok := extractAllMentionsOnly(input); ok {
+		for _, m := range mentions {
+			recordMatch(matchSingleContractFarmer(contract, m), m)
+		}
+		return matchedIDs, notFound
+	}
+
+	// First split by comma, semicolon, newline, tab (preserving spaces so multi-word nicks match first)
+	chunks := strings.FieldsFunc(input, func(r rune) bool {
+		return r == ',' || r == ';' || r == '\n' || r == '\r' || r == '\t'
+	})
+
+	maxWords := 0
+
 	for _, chunk := range chunks {
 		t := strings.TrimSpace(chunk)
 		if t == "" {
+			continue
+		}
+
+		if mentions, ok := extractAllMentionsOnly(t); ok {
+			for _, m := range mentions {
+				recordMatch(matchSingleContractFarmer(contract, m), m)
+			}
 			continue
 		}
 
@@ -572,15 +606,53 @@ func parseContractFarmerList(contract *Contract, input string) ([]string, []stri
 			continue
 		}
 
-		// If the full chunk didn't match and contains spaces, split by whitespace
-		if strings.ContainsAny(t, " ") {
-			for _, sub := range strings.Fields(t) {
-				recordMatch(matchSingleContractFarmer(contract, sub), sub)
-			}
+		// If commas are missing in this chunk, separate any embedded mentions and
+		// greedily match known contract boosters (case-insensitively, longest match first).
+		expanded := userMentionRegex.ReplaceAllString(normalizeMentionSyntax(t), " $0 ")
+		words := strings.Fields(expanded)
+		if len(words) <= 1 {
+			recordMatch("", t)
 			continue
 		}
 
-		recordMatch("", t)
+		if maxWords == 0 {
+			maxWords = maxContractBoosterWords(contract)
+		}
+
+		var unknownWords []string
+		flushUnknown := func() {
+			if len(unknownWords) > 0 {
+				notFound = append(notFound, strings.Join(unknownWords, " "))
+				unknownWords = nil
+			}
+		}
+
+		for i := 0; i < len(words); {
+			if _, isMention := extractAllMentionsOnly(words[i]); isMention {
+				flushUnknown()
+				recordMatch(matchSingleContractFarmer(contract, words[i]), words[i])
+				i++
+				continue
+			}
+
+			matched := false
+			limit := min(len(words), i+maxWords)
+			for j := limit; j > i; j-- {
+				candidate := strings.Join(words[i:j], " ")
+				if foundID := matchSingleContractFarmer(contract, candidate); foundID != "" {
+					flushUnknown()
+					recordMatch(foundID, candidate)
+					i = j
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				unknownWords = append(unknownWords, words[i])
+				i++
+			}
+		}
+		flushUnknown()
 	}
 
 	return matchedIDs, notFound
