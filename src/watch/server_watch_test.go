@@ -294,8 +294,8 @@ func TestCheckServerWatchesNotificationsAndDedup(t *testing.T) {
 	if gotContracts != 1 {
 		t.Errorf("expected 1 contract message, got %d", gotContracts)
 	}
-	if gotColleggtibles != 2 {
-		t.Errorf("expected 2 colleggtible messages (new egg + contract), got %d", gotColleggtibles)
+	if gotColleggtibles != 1 {
+		t.Errorf("expected 1 colleggtible message (new egg only, not contract), got %d", gotColleggtibles)
 	}
 	if gotEvents != 1 {
 		t.Errorf("expected 1 event message, got %d", gotEvents)

@@ -46,11 +46,11 @@ func GetSlashServerWatchCommand(cmd string) *dc.Command {
 	options := []dc.Option{
 		dc.SubCommand{
 			Name:        ServerWatchTypeColleggtibles,
-			Description: "Subscribe a channel to colleggtible notifications.",
+			Description: "Subscribe a channel to new colleggtible notifications.",
 			Options: []dc.Option{
 				dc.ChannelOption{
 					Name:         "channel",
-					Description:  "Channel to post colleggtible notifications.",
+					Description:  "Channel to post new colleggtible notifications.",
 					Required:     true,
 					ChannelTypes: channelTypes,
 				},
@@ -675,13 +675,13 @@ func seedNotifiedIDs(watchType string) []string {
 			ids = append(ids, serverContractKey(c))
 		}
 	case ServerWatchTypeColleggtibles:
-		for _, c := range ei.EggIncContracts {
-			if c.Predicted || c.ID == "first-contract" {
-				continue
-			}
-			if _, ok := ei.CustomEggMap[c.EggName]; ok {
-				ids = append(ids, "contract:"+serverContractKey(c))
-			}
+		eggIDs := make([]string, 0, len(ei.CustomEggMap))
+		for eggID := range ei.CustomEggMap {
+			eggIDs = append(eggIDs, eggID)
+		}
+		sort.Strings(eggIDs)
+		for _, eggID := range eggIDs {
+			ids = append(ids, "new:"+eggID)
 		}
 	case ServerWatchTypeEvents:
 		ei.EventMutex.Lock()
@@ -754,7 +754,7 @@ func checkServerWatchesWithCache(client dc.Client, newEggs map[string]bool, cach
 			}
 
 		case ServerWatchTypeColleggtibles:
-			// 1. Newly detected custom eggs
+			// Newly detected custom eggs only (contracts are handled by ServerWatchTypeContracts)
 			eggIDs := make([]string, 0, len(newEggs))
 			for eggID := range newEggs {
 				eggIDs = append(eggIDs, eggID)
@@ -769,30 +769,6 @@ func checkServerWatchesWithCache(client dc.Client, newEggs map[string]bool, cach
 				msg := buildNewColleggtibleServerMessage(client, w.ChannelID, eggID, cache)
 				if _, sendErr := client.SendMessage(w.ChannelID, msg); sendErr != nil {
 					log.Printf("server watch: failed to send new colleggtible %s to guild %s channel %s: %v", eggID, w.GuildID, w.ChannelID, sendErr)
-					continue
-				}
-				notifiedIDs = appendNotifiedID(notifiedIDs, seen, key)
-				updated = true
-				time.Sleep(250 * time.Millisecond)
-			}
-
-			// 2. Active contracts offering a custom egg
-			for _, c := range ei.EggIncContracts {
-				if c.Predicted || c.ID == "first-contract" {
-					continue
-				}
-				egg, ok := ei.CustomEggMap[c.EggName]
-				if !ok || egg == nil {
-					continue
-				}
-				key := "contract:" + serverContractKey(c)
-				if seen[key] {
-					continue
-				}
-
-				msg := buildColleggtibleContractWatchMessage(c, egg, false, cache)
-				if _, sendErr := client.SendMessage(w.ChannelID, msg); sendErr != nil {
-					log.Printf("server watch: failed to send colleggtible contract %s to guild %s channel %s: %v", c.ID, w.GuildID, w.ChannelID, sendErr)
 					continue
 				}
 				notifiedIDs = appendNotifiedID(notifiedIDs, seen, key)
