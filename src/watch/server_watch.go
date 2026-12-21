@@ -646,7 +646,7 @@ func buildServerEventsMessageWithHeader(events []ei.EggEvent, header string, cac
 
 		sub := make([]dc.ContainerSubComponent, 0, 2+len(ordered)*2)
 		sub = append(sub,
-			dc.TextDisplay{Content: fmt.Sprintf("### Events for <t:%d:D>", headerTime.Unix())},
+			dc.TextDisplay{Content: fmt.Sprintf("### Events for %s, <t:%d:D>", headerTime.UTC().Format("Monday"), headerTime.Unix())},
 			dc.Separator{Divider: true, Spacing: dc.SeparatorSpacingSmall},
 		)
 
