@@ -14,13 +14,17 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mkmccarty/TokenTimeBoostBot/src/bottools"
+	"github.com/mkmccarty/TokenTimeBoostBot/src/config"
 	"github.com/mkmccarty/TokenTimeBoostBot/src/ei"
 	xdraw "golang.org/x/image/draw"
 )
 
 var (
-	cachedEventIcons     = make(map[string]image.Image)
-	cachedEventIconsLock sync.RWMutex
+	cachedEventIcons        = make(map[string]image.Image)
+	cachedEventIconsLock    sync.RWMutex
+	cachedEventIconPNGs     = make(map[string][]byte)
+	cachedEventIconPNGsLock sync.RWMutex
 
 	eventPinkColor        = color.RGBA{R: 0xEE, G: 0x0C, B: 0x7A, A: 255}
 	eventUltraStartColor  = color.RGBA{R: 0xF7, G: 0x94, B: 0x1D, A: 255}
@@ -73,18 +77,37 @@ func eventIconFileName(eventType string) string {
 
 func findEventIconFile(eventType string) string {
 	fileName := eventIconFileName(eventType)
-	dirCandidates := []string{
+	dirCandidates := []string{}
+	if config.BannerPath != "" {
+		dirCandidates = append(dirCandidates, config.BannerPath)
+	}
+	dirCandidates = append(dirCandidates,
+		"banners",
+		"./banners",
+		"../banners",
+		"../../banners",
 		"emoji",
 		"./emoji",
 		"../emoji",
 		"../../emoji",
-		"/Users/mkmccarty/Projects/Eggs/EggIncAssets/256/egginc-extras",
-	}
+	)
 	for _, dir := range dirCandidates {
 		p := filepath.Join(dir, fileName)
 		if _, err := os.Stat(p); err == nil {
 			return p
 		}
+	}
+
+	// If not found in any candidate directory, try downloading to config.BannerPath
+	targetDir := config.BannerPath
+	if targetDir == "" {
+		targetDir = "banners"
+	}
+	_ = bottools.DownloadLatestEggImages(targetDir)
+
+	p := filepath.Join(targetDir, fileName)
+	if _, err := os.Stat(p); err == nil {
+		return p
 	}
 	return ""
 }
@@ -137,12 +160,22 @@ func loadAndScaleEventIcon(eventType string, size int) image.Image {
 
 // drawGradientCapsule draws a horizontal-gradient pill (or solid color when start == end).
 func drawGradientCapsule(img *image.RGBA, r image.Rectangle, startCol, endCol color.RGBA) {
+	drawGradientRoundedRect(img, r, r.Dy()/2, startCol, endCol, false)
+}
+
+// drawGradientRoundedRect draws a rounded rectangle filled with a solid or gradient color.
+func drawGradientRoundedRect(img *image.RGBA, r image.Rectangle, radius int, startCol, endCol color.RGBA, diagonal bool) {
 	w := r.Dx()
 	h := r.Dy()
 	if w <= 0 || h <= 0 {
 		return
 	}
-	radius := h / 2
+	if radius > w/2 {
+		radius = w / 2
+	}
+	if radius > h/2 {
+		radius = h / 2
+	}
 	rSq := radius * radius
 
 	for y := r.Min.Y; y < r.Max.Y; y++ {
@@ -165,7 +198,12 @@ func drawGradientCapsule(img *image.RGBA, r image.Rectangle, startCol, endCol co
 				continue
 			}
 
-			t := float64(x-r.Min.X) / float64(max(1, w-1))
+			var t float64
+			if diagonal {
+				t = (float64(x-r.Min.X) + 0.5*float64(y-r.Min.Y)) / (float64(max(1, w-1)) + 0.5*float64(max(1, h-1)))
+			} else {
+				t = float64(x-r.Min.X) / float64(max(1, w-1))
+			}
 			c := color.RGBA{
 				R: uint8(float64(startCol.R) + t*(float64(endCol.R)-float64(startCol.R))),
 				G: uint8(float64(startCol.G) + t*(float64(endCol.G)-float64(startCol.G))),
@@ -175,6 +213,62 @@ func drawGradientCapsule(img *image.RGBA, r image.Rectangle, startCol, endCol co
 			img.SetRGBA(x, y, c)
 		}
 	}
+}
+
+// EventIconAttachmentName returns a stable attachment filename for an event's normal or ultra badge icon.
+func EventIconAttachmentName(eventType string, ultra bool) string {
+	base := strings.TrimSuffix(eventIconFileName(eventType), ".png")
+	variant := "normal"
+	if ultra {
+		variant = "ultra"
+	}
+	return fmt.Sprintf("event_%s_%s.png", base, variant)
+}
+
+// RenderEventIconImage renders a 128x128 square Discord thumbnail icon for an event:
+// pink badge for normal events, orange-to-purple gradient badge for Ultra events,
+// with the event's white silhouette icon centered inside.
+func RenderEventIconImage(eventType string, ultra bool) ([]byte, error) {
+	cacheKey := EventIconAttachmentName(eventType, ultra)
+	cachedEventIconPNGsLock.RLock()
+	if data, ok := cachedEventIconPNGs[cacheKey]; ok {
+		cachedEventIconPNGsLock.RUnlock()
+		return data, nil
+	}
+	cachedEventIconPNGsLock.RUnlock()
+
+	const (
+		size     = 128
+		radius   = 28
+		iconSize = 78
+	)
+
+	img := image.NewRGBA(image.Rect(0, 0, size, size))
+	if ultra {
+		drawGradientRoundedRect(img, img.Bounds(), radius, eventUltraStartColor, eventUltraEndColor, true)
+	} else {
+		drawGradientRoundedRect(img, img.Bounds(), radius, eventPinkColor, eventPinkColor, false)
+	}
+
+	icon := loadAndScaleEventIcon(eventType, iconSize)
+	if icon != nil {
+		offset := (size - iconSize) / 2
+		draw.Draw(img, image.Rect(offset, offset, offset+iconSize, offset+iconSize), icon, image.Point{}, draw.Over)
+	}
+
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		return nil, err
+	}
+	out := buf.Bytes()
+
+	if icon != nil {
+		cachedEventIconPNGsLock.Lock()
+		cachedEventIconPNGs[cacheKey] = out
+		cachedEventIconPNGsLock.Unlock()
+	}
+
+	return out, nil
 }
 
 // FormatEventGameBadgeText returns the short game-style multiplier/discount label for an event.

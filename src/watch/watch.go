@@ -1608,7 +1608,7 @@ func CheckWatches(client dc.Client) {
 						var msg dc.Message
 						switch m.watchType {
 						case WatchTypeEvent:
-							msg = buildServerEventsMessage(m.events, imgCache)
+							var header string
 							if len(m.matchedEvents) > 0 {
 								var parts []string
 								for _, ev := range m.matchedEvents {
@@ -1622,13 +1622,9 @@ func CheckWatches(client dc.Client) {
 								if len(parts) > 1 {
 									label = "Watched Events"
 								}
-								header := fmt.Sprintf("🔔 **%s:** %s", label, strings.Join(parts, ", "))
-								if msg.Content != "" {
-									msg.Content = header + "\n" + msg.Content
-								} else {
-									msg.Content = header
-								}
+								header = fmt.Sprintf("🔔 **%s:** %s", label, strings.Join(parts, ", "))
 							}
+							msg = buildServerEventsMessageWithHeader(m.events, header, imgCache)
 						case WatchTypeColleggtible:
 							if m.targetID == "new" {
 								msg = buildNewColleggtibleServerMessage(client, channel.ID, m.contractID, imgCache)
@@ -1839,20 +1835,16 @@ func HandleTestEvent(client dc.Client, e *dc.ComponentEvent) {
 	if len(displayEvents) == 0 {
 		displayEvents = sampleTestEvents(true)
 	}
-	msg := buildServerEventsMessage(displayEvents)
+	var header string
 	if len(displayEvents) > 0 {
 		ev := displayEvents[0]
 		ultraTag := ""
 		if ev.Ultra {
 			ultraTag = " [ULTRA]"
 		}
-		header := fmt.Sprintf("🔔 **Watched Event:** **%s** (%s)%s", getEventName(ev.EventType), boost.FormatEventGameBadgeText(ev), ultraTag)
-		if msg.Content != "" {
-			msg.Content = header + "\n" + msg.Content
-		} else {
-			msg.Content = header
-		}
+		header = fmt.Sprintf("🔔 **Watched Event:** **%s** (%s)%s", getEventName(ev.EventType), boost.FormatEventGameBadgeText(ev), ultraTag)
 	}
+	msg := buildServerEventsMessageWithHeader(displayEvents, header)
 	msg.ComponentsV1 = true
 	msg.Components = []dc.LayoutComponent{
 		dc.ActionRow{

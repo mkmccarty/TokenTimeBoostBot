@@ -579,16 +579,19 @@ func addLabel(img *image.RGBA, x, y int, label string, face font.Face, textColor
 func DownloadLatestEggImages(localDownloadDir string) error {
 	const successScanCooldown = 7 * 24 * time.Hour
 	const failureScanCooldown = 1 * time.Hour
+	const assetScanVersion = "v2"
 
 	// Ensure the local download directory exists.
 	if err := os.MkdirAll(localDownloadDir, 0755); err != nil {
 		return fmt.Errorf("failed to create local directory %s: %w", localDownloadDir, err)
 	}
 
-	// If we scanned recently, skip the API call entirely. These files rarely change.
+	// If we scanned recently with the current asset filter version, skip the API call entirely.
 	sentinel := filepath.Join(localDownloadDir, ".last_scan")
 	if info, err := os.Stat(sentinel); err == nil && time.Since(info.ModTime()) < successScanCooldown {
-		return nil
+		if data, readErr := os.ReadFile(sentinel); readErr == nil && strings.HasPrefix(string(data), assetScanVersion+":") {
+			return nil
+		}
 	}
 
 	failureSentinel := filepath.Join(localDownloadDir, ".last_scan_failed")
@@ -620,8 +623,8 @@ func DownloadLatestEggImages(localDownloadDir string) error {
 				if downloadURL == "" {
 					return nil // Skip if there's no download URL.
 				}
-				// Only want banner related assets
-				stringsToCheck := []string{"egg_", "banner", "Always Together", "aco", "chill", "fastrun", "leaderboard", "winter", "spring", "summer", "fall"}
+				// Only want banner and event/egg icon assets
+				stringsToCheck := []string{"egg_", "icon_", "banner", "Always Together", "aco", "chill", "fastrun", "leaderboard", "winter", "spring", "summer", "fall"}
 				found := false
 				for _, str := range stringsToCheck {
 					if strings.Contains(content.GetName(), str) {
@@ -688,7 +691,7 @@ func DownloadLatestEggImages(localDownloadDir string) error {
 	_ = os.Remove(failureSentinel)
 
 	// Update the sentinel so we don't re-scan until next week.
-	_ = os.WriteFile(sentinel, []byte(time.Now().Format(time.RFC3339)), 0644)
+	_ = os.WriteFile(sentinel, []byte(assetScanVersion+":"+time.Now().Format(time.RFC3339)), 0644)
 	return nil
 }
 
