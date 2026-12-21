@@ -470,13 +470,15 @@ func collectDisplayEvents(includeUltra bool) []ei.EggEvent {
 
 func filterAndSortEvents(events []ei.EggEvent, includeUltra bool) []ei.EggEvent {
 	var out []ei.EggEvent
+	seenIDs := make(map[string]bool, len(events))
 	for _, ev := range events {
-		if ev.ID == "" {
+		if ev.ID == "" || seenIDs[ev.ID] {
 			continue
 		}
 		if !includeUltra && ev.Ultra {
 			continue
 		}
+		seenIDs[ev.ID] = true
 		out = append(out, ev)
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -567,61 +569,131 @@ func (c *watchImageCache) getOrRender(key string, render func() ([]byte, error))
 	return pngBytes, err
 }
 
-func eventsImageCacheKey(events []ei.EggEvent) string {
-	var b strings.Builder
-	for i, ev := range events {
-		if i > 0 {
-			b.WriteByte('|')
-		}
-		b.WriteString(ev.ID)
-	}
-	return "events:" + b.String()
-}
+const (
+	eventNormalAccentColor = 0xEE0C7A
+	eventUltraAccentColor  = 0x8E3CE8
+	maxEventIconFiles      = 10
+)
 
 func buildServerEventsMessage(events []ei.EggEvent, cache ...*watchImageCache) dc.Message {
+	return buildServerEventsMessageWithHeader(events, "", cache...)
+}
+
+func buildServerEventsMessageWithHeader(events []ei.EggEvent, header string, cache ...*watchImageCache) dc.Message {
 	var imgCache *watchImageCache
 	if len(cache) > 0 {
 		imgCache = cache[0]
 	}
 
-	var altBuilder strings.Builder
-	var fallbackBuilder strings.Builder
+	ordered := make([]ei.EggEvent, 0, len(events))
+	hasCommon := false
 	for _, ev := range events {
-		prefix := ""
+		if !ev.Ultra {
+			hasCommon = true
+			ordered = append(ordered, ev)
+		}
+	}
+	for _, ev := range events {
 		if ev.Ultra {
-			prefix = "[ULTRA] "
+			ordered = append(ordered, ev)
 		}
-		fmt.Fprintf(&altBuilder, "%s%s (%s) — %s to %s\n",
-			prefix, getEventName(ev.EventType), ev.Message,
-			ev.StartTime.UTC().Format("Jan 2 15:04 UTC"),
-			ev.EndTime.UTC().Format("Jan 2 15:04 UTC"))
-		fmt.Fprintf(&fallbackBuilder, "- %s**%s** (%s) — <t:%d:t> to <t:%d:f> (<t:%d:R>)\n",
-			prefix, getEventName(ev.EventType), ev.Message,
-			ev.StartTime.Unix(), ev.EndTime.Unix(), ev.EndTime.Unix())
 	}
 
-	altText := strings.TrimSpace(altBuilder.String())
-	if len(altText) > 1024 {
-		altText = altText[:1021] + "..."
+	var files []dc.File
+	attachedFiles := make(map[string]bool)
+
+	attachEventIcon := func(ev ei.EggEvent) (string, bool) {
+		fileName := boost.EventIconAttachmentName(ev.EventType, ev.Ultra)
+		if attachedFiles[fileName] {
+			return fileName, true
+		}
+		if len(files) >= maxEventIconFiles {
+			return "", false
+		}
+		pngBytes, err := imgCache.getOrRender("eventicon:"+fileName, func() ([]byte, error) {
+			return boost.RenderEventIconImage(ev.EventType, ev.Ultra)
+		})
+		if err != nil || len(pngBytes) == 0 {
+			return "", false
+		}
+		attachedFiles[fileName] = true
+		files = append(files, dc.File{
+			Name:        fileName,
+			ContentType: "image/png",
+			Reader:      bytes.NewReader(pngBytes),
+		})
+		return fileName, true
 	}
 
-	imgBytes, err := imgCache.getOrRender(eventsImageCacheKey(events), func() ([]byte, error) {
-		return boost.RenderEventsImage(events, time.Now())
-	})
-	if err == nil {
-		return dc.Message{
-			SuppressEmbeds: true,
-			Files: []dc.File{{
-				Name:        "events.png",
-				Description: altText,
-				Reader:      bytes.NewReader(imgBytes),
-			}},
+	var components []dc.LayoutComponent
+	if strings.TrimSpace(header) != "" {
+		components = append(components, dc.TextDisplay{Content: header})
+	}
+
+	if len(ordered) > 0 {
+		headerTime := time.Now()
+		for _, ev := range ordered {
+			if !ev.StartTime.IsZero() {
+				headerTime = ev.StartTime
+				break
+			}
 		}
+
+		accentColor := eventNormalAccentColor
+		if !hasCommon {
+			accentColor = eventUltraAccentColor
+		}
+
+		sub := make([]dc.ContainerSubComponent, 0, 2+len(ordered)*2)
+		sub = append(sub,
+			dc.TextDisplay{Content: fmt.Sprintf("### Events for <t:%d:D>", headerTime.Unix())},
+			dc.Separator{Divider: true, Spacing: dc.SeparatorSpacingSmall},
+		)
+
+		for i, ev := range ordered {
+			if i > 0 {
+				sub = append(sub, dc.Separator{Divider: true, Spacing: dc.SeparatorSpacingSmall})
+			}
+
+			eventTitle := getEventName(ev.EventType)
+			badge := boost.FormatEventGameBadgeText(ev)
+
+			var text strings.Builder
+			if ev.Ultra {
+				if ultraIcon := ei.GetBotEmojiMarkdown("ultra"); ultraIcon != "" {
+					text.WriteString(ultraIcon)
+					text.WriteByte(' ')
+				}
+			}
+			fmt.Fprintf(&text, "**%s** (`%s`)", eventTitle, badge)
+			if msgText := strings.TrimSpace(ev.Message); msgText != "" {
+				fmt.Fprintf(&text, "\n%s", msgText)
+			}
+			fmt.Fprintf(&text, "\nStarts <t:%d:t>\nEnds <t:%d:d> <t:%d:t> (<t:%d:R>)",
+				ev.StartTime.Unix(), ev.EndTime.Unix(), ev.EndTime.Unix(), ev.EndTime.Unix())
+
+			if fileName, ok := attachEventIcon(ev); ok {
+				sub = append(sub, dc.Section{
+					Components: []dc.TextDisplay{{Content: text.String()}},
+					Accessory: dc.Thumbnail{
+						URL:         "attachment://" + fileName,
+						Description: fmt.Sprintf("%s (%s)", eventTitle, badge),
+					},
+				})
+			} else {
+				sub = append(sub, dc.TextDisplay{Content: text.String()})
+			}
+		}
+
+		components = append(components, dc.Container{
+			AccentColor: accentColor,
+			Components:  sub,
+		})
 	}
 
 	return dc.Message{
-		Content:        fallbackBuilder.String(),
-		SuppressEmbeds: true,
+		Components: components,
+		Files:      files,
 	}
 }
 
@@ -778,23 +850,23 @@ func checkServerWatchesWithCache(client dc.Client, newEggs map[string]bool, cach
 
 		case ServerWatchTypeEvents:
 			displayEvents := filterAndSortEvents(activeEvents, opts.IncludeUltra)
-			var newEventIDs []string
+			var newEvents []ei.EggEvent
 			for _, ev := range displayEvents {
 				if !seen[ev.ID] {
-					newEventIDs = append(newEventIDs, ev.ID)
+					newEvents = append(newEvents, ev)
 				}
 			}
-			if len(newEventIDs) == 0 {
+			if len(newEvents) == 0 {
 				continue
 			}
 
-			msg := buildServerEventsMessage(displayEvents, cache)
+			msg := buildServerEventsMessage(newEvents, cache)
 			if _, sendErr := client.SendMessage(w.ChannelID, msg); sendErr != nil {
 				log.Printf("server watch: failed to send events to guild %s channel %s: %v", w.GuildID, w.ChannelID, sendErr)
 				continue
 			}
-			for _, id := range newEventIDs {
-				notifiedIDs = appendNotifiedID(notifiedIDs, seen, id)
+			for _, ev := range newEvents {
+				notifiedIDs = appendNotifiedID(notifiedIDs, seen, ev.ID)
 			}
 			updated = true
 			time.Sleep(250 * time.Millisecond)

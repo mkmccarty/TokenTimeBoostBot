@@ -283,10 +283,39 @@ func TestCheckServerWatchesNotificationsAndDedup(t *testing.T) {
 			gotColleggtibles++
 		case eventsChan:
 			gotEvents++
-			if len(msg.Files) != 1 || msg.Files[0].Name != "events.png" {
-				t.Errorf("expected events.png attachment, got %+v", msg.Files)
-			} else if strings.Contains(msg.Files[0].Description, "Ultra Research Sale") {
-				t.Errorf("did not expect Ultra event when include_ultra=false, got:\n%s", msg.Files[0].Description)
+			if len(msg.Components) != 1 {
+				t.Errorf("expected 1 container component for common events, got %d", len(msg.Components))
+			} else if container, ok := msg.Components[0].(dc.Container); !ok {
+				t.Errorf("expected dc.Container, got %T", msg.Components[0])
+			} else {
+				if container.AccentColor != eventNormalAccentColor {
+					t.Errorf("expected normal event accent color 0x%X, got 0x%X", eventNormalAccentColor, container.AccentColor)
+				}
+				var allText strings.Builder
+				hasThumb := false
+				for _, sub := range container.Components {
+					switch s := sub.(type) {
+					case dc.TextDisplay:
+						allText.WriteString(s.Content)
+					case dc.Section:
+						for _, td := range s.Components {
+							allText.WriteString(td.Content)
+						}
+						if thumb, ok := s.Accessory.(dc.Thumbnail); ok && strings.HasPrefix(thumb.URL, "attachment://event_") {
+							hasThumb = true
+						}
+					}
+				}
+				text := allText.String()
+				if strings.Contains(text, "Ultra Research Sale") {
+					t.Errorf("did not expect Ultra event when include_ultra=false, got:\n%s", text)
+				}
+				if !strings.Contains(text, "<t:") {
+					t.Errorf("expected Discord timestamps in event container, got:\n%s", text)
+				}
+				if !hasThumb || len(msg.Files) != 1 {
+					t.Errorf("expected 1 event icon thumbnail attachment, got hasThumb=%t files=%d", hasThumb, len(msg.Files))
+				}
 			}
 		}
 	}
@@ -308,6 +337,44 @@ func TestCheckServerWatchesNotificationsAndDedup(t *testing.T) {
 		if call.Method == "SendMessage" {
 			t.Errorf("expected no duplicate SendMessage calls on second run, got %+v", call)
 		}
+	}
+
+	// Third run with a newly added common event should only post the new event (not repeat sw-ev-common).
+	ei.EventMutex.Lock()
+	ei.EggIncEvents = append(ei.EggIncEvents, ei.EggEvent{
+		ID:         "sw-ev-common-2",
+		EventType:  "drone-boost",
+		Message:    "4x Drone Rewards",
+		Multiplier: 4.0,
+		Ultra:      false,
+		StartTime:  now,
+		EndTime:    now.Add(24 * time.Hour),
+	})
+	ei.EventMutex.Unlock()
+
+	prevMsgs := len(client.SentMessages)
+	checkServerWatches(client, nil)
+	if len(client.SentMessages) != prevMsgs+1 {
+		t.Fatalf("expected 1 new event message, got %d", len(client.SentMessages)-prevMsgs)
+	}
+	newMsg := client.SentMessages[prevMsgs]
+	var newText strings.Builder
+	for _, comp := range newMsg.Components {
+		if c, ok := comp.(dc.Container); ok {
+			for _, sub := range c.Components {
+				if s, ok := sub.(dc.Section); ok {
+					for _, td := range s.Components {
+						newText.WriteString(td.Content)
+					}
+				}
+			}
+		}
+	}
+	if !strings.Contains(newText.String(), "4x Drone Rewards") {
+		t.Errorf("expected new event in message, got:\n%s", newText.String())
+	}
+	if strings.Contains(newText.String(), "2x Earnings") {
+		t.Errorf("expected previously notified event not to be repeated, got:\n%s", newText.String())
 	}
 }
 
