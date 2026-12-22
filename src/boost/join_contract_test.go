@@ -8,6 +8,7 @@ import (
 
 	"github.com/mkmccarty/TokenTimeBoostBot/src/dc"
 	"github.com/mkmccarty/TokenTimeBoostBot/src/dc/dctest"
+	"github.com/mkmccarty/TokenTimeBoostBot/src/farmerstate"
 )
 
 func newJoinCommandEvent(guildID, channelID, callerID, farmerOpt, roleOpt string) (*dc.CommandEvent, error) {
@@ -334,5 +335,108 @@ func TestHandleJoinCommand_MentionWithRole(t *testing.T) {
 	}
 	if !isBoosterHelper(b) {
 		t.Error("expected isBoosterHelper(b) to be true for mention helper")
+	}
+}
+
+func TestHandleJoinCommand_MentionNotInGuild(t *testing.T) {
+	guildID := "9001"
+	channelID := "8007"
+	client := dctest.New().WithGuild(guildID, "Test Guild")
+	client.WithChannel(channelID, guildID, "contract-channel")
+	// User exists globally in Discord, but is NOT a member of guildID.
+	client.WithUser("5002", "OutsiderUser", "OutsiderUser")
+
+	contract := &Contract{
+		ContractHash: "join-test-hash-not-in-guild",
+		CreatorID:    []string{"1001"},
+		Location:     []*LocationData{{GuildID: guildID, ChannelID: channelID}},
+		Order:        []string{},
+		Boosters:     make(map[string]*Booster),
+		CoopSize:     10,
+		State:        ContractStateSignup,
+		BoostOrder:   ContractOrderSignup,
+	}
+	ContractsMutex.Lock()
+	Contracts[contract.ContractHash] = contract
+	ContractsMutex.Unlock()
+	defer func() {
+		ContractsMutex.Lock()
+		delete(Contracts, contract.ContractHash)
+		ContractsMutex.Unlock()
+	}()
+
+	e, err := newJoinCommandEvent(guildID, channelID, "1001", "<@5002>", "")
+	if err != nil {
+		t.Fatalf("failed to create join command event: %v", err)
+	}
+	HandleJoinCommand(client, e)
+
+	if contract.Boosters["5002"] != nil {
+		t.Fatal("expected 5002 NOT to be added to contract when not a member of the guild")
+	}
+	if slices.Contains(contract.Order, "5002") {
+		t.Fatal("expected 5002 NOT to be in contract.Order when not a member of the guild")
+	}
+}
+
+func TestHandleJoinCommand_AltMainNotInGuild(t *testing.T) {
+	guildID := "9001"
+	channelID := "8008"
+	client := dctest.New().WithGuild(guildID, "Test Guild")
+	client.WithChannel(channelID, guildID, "contract-channel")
+
+	mainID := "6001"
+	discordAltID := "6002"
+	guestAltName := "GuestAltOutsider"
+
+	// Discord alt is on the guild, but mainID is NOT on the guild.
+	client.WithUser(discordAltID, "DiscordAlt", "DiscordAlt")
+	client.WithMember(guildID, discordAltID, "DiscordAlt", 0)
+	client.WithUser(mainID, "MainOutsider", "MainOutsider")
+
+	farmerstate.SetMiscSettingString(discordAltID, "AltController", mainID)
+	farmerstate.SetMiscSettingString(guestAltName, "AltController", mainID)
+	defer func() {
+		farmerstate.SetMiscSettingString(discordAltID, "AltController", "")
+		farmerstate.SetMiscSettingString(guestAltName, "AltController", "")
+	}()
+
+	contract := &Contract{
+		ContractHash: "join-test-hash-alt-main-not-in-guild",
+		CreatorID:    []string{"1001"},
+		Location:     []*LocationData{{GuildID: guildID, ChannelID: channelID}},
+		Order:        []string{},
+		Boosters:     make(map[string]*Booster),
+		CoopSize:     10,
+		State:        ContractStateSignup,
+		BoostOrder:   ContractOrderSignup,
+	}
+	ContractsMutex.Lock()
+	Contracts[contract.ContractHash] = contract
+	ContractsMutex.Unlock()
+	defer func() {
+		ContractsMutex.Lock()
+		delete(Contracts, contract.ContractHash)
+		ContractsMutex.Unlock()
+	}()
+
+	// Try adding Discord alt whose main is not in the guild
+	e, err := newJoinCommandEvent(guildID, channelID, "1001", "<@"+discordAltID+">", "")
+	if err != nil {
+		t.Fatalf("failed to create join command event: %v", err)
+	}
+	HandleJoinCommand(client, e)
+	if contract.Boosters[discordAltID] != nil {
+		t.Fatal("expected Discord alt NOT to be added when main account is not in the guild")
+	}
+
+	// Try adding guest alt whose main is not in the guild
+	e2, err := newJoinCommandEvent(guildID, channelID, "1001", guestAltName, "")
+	if err != nil {
+		t.Fatalf("failed to create join command event: %v", err)
+	}
+	HandleJoinCommand(client, e2)
+	if contract.Boosters[guestAltName] != nil {
+		t.Fatal("expected guest alt NOT to be added when main account is not in the guild")
 	}
 }

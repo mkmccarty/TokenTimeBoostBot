@@ -188,9 +188,8 @@ func HandleContractCommand(client dc.Client, e *dc.CommandEvent) {
 		if len(userIDs) > 0 {
 			var validProgenitors []string
 			for _, userID := range userIDs {
-				// Verify the user exists in the guild
-				_, err := client.GuildMember(e.GuildID(), userID)
-				if err == nil {
+				// Verify the user (and their main account, if an alt) exists in the guild
+				if isUserInGuild(client, e.GuildID(), userID) {
 					validProgenitors = append(validProgenitors, userID)
 				}
 			}

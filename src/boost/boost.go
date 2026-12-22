@@ -694,6 +694,23 @@ func FindContractByIDs(channelID string, contractID string, coopID string) *Cont
 }
 
 // AddContractMember adds a member to a contract
+// isUserInGuild verifies that userID (and its AltController main account, if any)
+// is a member of guildID.
+func isUserInGuild(client dc.Client, guildID, userID string) bool {
+	if guildID == "" {
+		return true
+	}
+	if _, err := client.GuildMember(guildID, userID); err != nil {
+		return false
+	}
+	if parentID := strings.TrimSpace(farmerstate.GetMiscSettingString(userID, "AltController")); parentID != "" {
+		if _, err := client.GuildMember(guildID, parentID); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
 func AddContractMember(client dc.Client, guildID string, channelID string, operator string, mention string, guest string, order int, alreadyBoosted bool, role string) error {
 	var contract = FindContract(channelID)
 	if contract == nil {
@@ -705,6 +722,14 @@ func AddContractMember(client dc.Client, guildID string, channelID string, opera
 		idx := slices.Index(contract.Order, userID)
 		if idx != -1 {
 			return errors.New(errorUserInContract)
+		}
+
+		if !isUserInGuild(client, guildID, userID) {
+			return errors.New(errorNoFarmer)
+		}
+
+		if !isUserInGuild(client, guildID, userID) {
+			return errors.New(errorNoFarmer)
 		}
 
 		var u, err = client.User(userID)
@@ -725,6 +750,13 @@ func AddContractMember(client dc.Client, guildID string, channelID string, opera
 	}
 
 	if guest != "" {
+		if guildID != "" {
+			if parentID := strings.TrimSpace(farmerstate.GetMiscSettingString(guest, "AltController")); parentID != "" {
+				if _, err := client.GuildMember(guildID, parentID); err != nil {
+					return errors.New(errorNoFarmer)
+				}
+			}
+		}
 		idx := slices.Index(contract.Order, guest)
 		if idx != -1 {
 			b := contract.Boosters[guest]
