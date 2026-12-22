@@ -773,7 +773,11 @@ func calculateBoostSchedule(contract *Contract, booster *Booster, now time.Time)
 				offlineDur = 0
 			}
 			offlineGained := (offlineIHRPerMin / float64(time.Minute)) * float64(offlineDur)
-			currentPop = min(maxPop, snapPop+offlineGained)
+			effectiveMaxPop := max(maxPop, snapPop)
+			if snapPop+offlineGained > effectiveMaxPop {
+				offlineGained = max(0.0, effectiveMaxPop-snapPop)
+			}
+			currentPop = snapPop + offlineGained
 			timeStr := ""
 			if !booster.VerifiedAt.IsZero() {
 				timeStr = fmt.Sprintf(" from <t:%d:R>", booster.VerifiedAt.Unix())
@@ -803,7 +807,11 @@ func calculateBoostSchedule(contract *Contract, booster *Booster, now time.Time)
 				boostElapsed = 0
 			}
 			offlineGained := (offlineIHRPerMin / float64(time.Minute)) * float64(boostElapsed)
-			currentPop = min(maxPop, snapPop+offlineGained)
+			effectiveMaxPop := max(maxPop, snapPop)
+			if snapPop+offlineGained > effectiveMaxPop {
+				offlineGained = max(0.0, effectiveMaxPop-snapPop)
+			}
+			currentPop = snapPop + offlineGained
 			timeStr := ""
 			if !booster.VerifiedAt.IsZero() {
 				timeStr = fmt.Sprintf(" from <t:%d:R>", booster.VerifiedAt.Unix())

@@ -1267,6 +1267,24 @@ func TestCalculateBoostSchedule_PopulationBasisAndOfflineProjection(t *testing.T
 		t.Errorf("formatBoostSchedule missing expected active boost verified basis:\n%s", formattedActive)
 	}
 
+	// Case 5: Active boost snapshot already above MaxShippingPopulation
+	boosterAboveMax := &Booster{
+		UserID:             "100000000000000005",
+		TokensWanted:       6,
+		TECount:            40,
+		VerifiedBoostMulti: 4080.0,
+		VerifiedBoostIcons: "b_tach1000x10m (10m)",
+		VerifiedPopulation: 14_880_000_000,
+		VerifiedAt:         now.Add(-45 * time.Second),
+	}
+	schedAboveMax := calculateBoostSchedule(contract, boosterAboveMax, now)
+	if schedAboveMax.CurrentPopulation != 14_880_000_000 {
+		t.Errorf("expected population to stay at snapshot 14.88B when above maxPop, got %v", schedAboveMax.CurrentPopulation)
+	}
+	if !strings.Contains(schedAboveMax.PopulationBasis, "Active boost snapshot 14.88B") {
+		t.Errorf("expected active boost snapshot basis without contradictory offline gain, got %q", schedAboveMax.PopulationBasis)
+	}
+
 	// Case 4: Population already reached CR population
 	boosterCRReady := &Booster{
 		UserID:             "100000000000000004",
