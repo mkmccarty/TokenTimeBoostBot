@@ -526,25 +526,19 @@ func HandleBoostHelperButtons(e *dc.ComponentEvent) {
 		})
 
 	case "toggle_cs":
+		_ = e.DeferUpdate()
 		sess.mu.Lock()
 		sess.showCsEstimate = !sess.showCsEstimate
+		var components []dc.LayoutComponent
+		var files []dc.File
 		if sess.lastCoopStatus == nil {
-			_ = e.DeferUpdate()
-			components, files := fetchAndRenderBoostHelper(sess, false)
-			sess.mu.Unlock()
-			saveBoostHelperSession(sess)
-			_ = e.EditResponse(dc.Message{
-				Ephemeral:  ephemeral,
-				Components: components,
-				Files:      files,
-			})
-			return
+			components, files = fetchAndRenderBoostHelper(sess, false)
+		} else {
+			components, files = renderBoostHelperFromStatus(sess, sess.lastCoopStatus)
 		}
-
-		components, files := renderBoostHelperFromStatus(sess, sess.lastCoopStatus)
 		sess.mu.Unlock()
 		saveBoostHelperSession(sess)
-		_ = e.Update(dc.Message{
+		_ = e.EditResponse(dc.Message{
 			Ephemeral:  ephemeral,
 			Components: components,
 			Files:      files,
