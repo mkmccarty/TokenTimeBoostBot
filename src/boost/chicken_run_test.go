@@ -1418,3 +1418,124 @@ func TestBuildCRMessageNormalizesPUAEmoji(t *testing.T) {
 		t.Errorf("expected normalized emoji in collapsed completion embed, got: %+v", doneMsg.Embeds)
 	}
 }
+
+func TestChickenRunV1PerPlayerMentionHighlights(t *testing.T) {
+	client := dctest.New()
+	c := &Contract{
+		ContractHash:  "cr-v1-highlight-test",
+		PlayStyle:     ContractPlaystyleFastrun,
+		CRNoticeCount: 2,
+		Location: []*LocationData{
+			{GuildID: "100", ChannelID: "101", RoleMention: "<@&999>"},
+		},
+		CRMessageIDs: map[string]string{"101": "201"},
+		Order:        []string{"1001", "1002", "alt1002", "1003"},
+		Boosters: map[string]*Booster{
+			"1001": {
+				UserID:          "1001",
+				UserName:        "player1",
+				Nick:            "Player1",
+				Mention:         "<@1001>",
+				RunChickensTime: time.Now(),
+			},
+			"1002": {
+				UserID:   "1002",
+				UserName: "player2",
+				Nick:     "Player2",
+				Mention:  "<@1002>",
+				Alts:     []string{"alt1002"},
+			},
+			"alt1002": {
+				UserID:        "alt1002",
+				Nick:          "Player2Alt",
+				Mention:       "Player2Alt",
+				AltController: "1002",
+				IsAlt:         true,
+			},
+			"1003": {
+				UserID:   "1003",
+				UserName: "player3",
+				Nick:     "Player3",
+				Mention:  "<@1003>",
+			},
+		},
+	}
+
+	// 1. Initial V1 message includes Waiting mentions in Content for Fastrun/Leaderboard
+	msg, allowed := buildCRMessage(c, "<@&999>")
+	if !strings.Contains(msg.Content, "\n-# Waiting: <@1002> <@1003>\n") {
+		t.Fatalf("expected Content to list waiting mentions <@1002> and <@1003>, got:\n%s", msg.Content)
+	}
+	if !slices.Equal(allowed, []string{"1002", "1003"}) {
+		t.Fatalf("expected allowedMentions [1002 1003], got %v", allowed)
+	}
+
+	// 2. Player 1002 runs ONLY their main account (alt1002 still unrun) -> 1002 keeps highlight via alt controller
+	evMainOnly := dctest.ComponentButtonEventFull("100", "101", "201", "1002", "rc_#RanChicken#1001#1002#"+c.ContractHash)
+	buttonReactionRanChicken(client, evMainOnly, c, "1002", "1001", "1002")
+
+	if len(client.EditedMessages) != 1 {
+		t.Fatalf("expected 1 edited message, got %d", len(client.EditedMessages))
+	}
+	editAfterMain := client.EditedMessages[0]
+	if !strings.Contains(editAfterMain.Content, "-# Waiting: <@1002> <@1003>") {
+		t.Errorf("expected <@1002> to remain in Content while alt1002 still needs to run, got:\n%s", editAfterMain.Content)
+	}
+	if editAfterMain.AllowedMentions == nil || !slices.Equal(editAfterMain.AllowedMentions.Users, []string{"1002", "1003"}) {
+		t.Errorf("expected AllowedMentions.Users [1002 1003], got %+v", editAfterMain.AllowedMentions)
+	}
+	if len(editAfterMain.AllowedMentions.Roles) != 0 || len(editAfterMain.AllowedMentions.Parse) != 0 {
+		t.Errorf("expected role mentions and parse removed on edit, got %+v", editAfterMain.AllowedMentions)
+	}
+
+	// 3. Player 1002 now marks alt1002 -> <@1002> is removed from Content and AllowedMentions, <@1003> remains highlighted
+	client.EditedMessages = nil
+	evSecond := dctest.ComponentButtonEventFull("100", "101", "201", "1002", "rc_#RanChicken#1001#"+c.ContractHash)
+	buttonReactionRanChicken(client, evSecond, c, "1002", "1001", "")
+
+	if len(client.EditedMessages) != 1 {
+		t.Fatalf("expected 1 edited message after alt run, got %d", len(client.EditedMessages))
+	}
+	editAfterAlt := client.EditedMessages[0]
+	if strings.Contains(editAfterAlt.Content, "<@1002>") {
+		t.Errorf("expected <@1002> to be removed from Content once all accounts ran, got:\n%s", editAfterAlt.Content)
+	}
+	if !strings.Contains(editAfterAlt.Content, "-# Waiting: <@1003>") {
+		t.Errorf("expected <@1003> to remain in Content, got:\n%s", editAfterAlt.Content)
+	}
+	if editAfterAlt.AllowedMentions == nil || !slices.Equal(editAfterAlt.AllowedMentions.Users, []string{"1003"}) {
+		t.Errorf("expected AllowedMentions.Users [1003], got %+v", editAfterAlt.AllowedMentions)
+	}
+
+	// 4. Chill / ACO playstyles must NOT list missing players in Content
+	c.PlayStyle = ContractPlaystyleChill
+	chillMsg, _ := buildCRMessage(c, "<@&999>")
+	if strings.Contains(chillMsg.Content, "Waiting:") {
+		t.Errorf("expected Chill playstyle Content NOT to include Waiting mentions, got:\n%s", chillMsg.Content)
+	}
+	c.PlayStyle = ContractPlaystyleACOCooperative
+	acoMsg, _ := buildCRMessage(c, "<@&999>")
+	if strings.Contains(acoMsg.Content, "Waiting:") {
+		t.Errorf("expected ACO playstyle Content NOT to include Waiting mentions, got:\n%s", acoMsg.Content)
+	}
+
+	// 5. >= 11 remaining players in Leaderboard/Fastrun omits Waiting line from Content
+	c.PlayStyle = ContractPlaystyleLeaderboard
+	for idx := 4; idx <= 14; idx++ {
+		uid := fmt.Sprintf("10%02d", idx)
+		c.Order = append(c.Order, uid)
+		c.Boosters[uid] = &Booster{
+			UserID:   uid,
+			UserName: fmt.Sprintf("player%d", idx),
+			Nick:     fmt.Sprintf("Player%d", idx),
+			Mention:  fmt.Sprintf("<@%s>", uid),
+		}
+	}
+	largeMsg, largeAllowed := buildCRMessage(c, "<@&999>")
+	if len(largeAllowed) < 11 {
+		t.Fatalf("expected >= 11 allowed mentions in large coop test, got %d", len(largeAllowed))
+	}
+	if strings.Contains(largeMsg.Content, "Waiting:") {
+		t.Errorf("expected >= 11 remaining runners to omit Waiting line from Content, got:\n%s", largeMsg.Content)
+	}
+}
