@@ -980,10 +980,14 @@ func setupCommands() {
 func withCommandLogging(name string, handler func(*dc.CommandEvent)) func(*dc.CommandEvent) {
 	return func(e *dc.CommandEvent) {
 		if debugLogging {
+			cmdName := name
+			if path := e.SubcommandPath(); len(path) > 0 {
+				cmdName += " " + strings.Join(path, " ")
+			}
 			if e.GuildID() != "" {
-				log.Println("Command:", name, e.OptionSummary(), e.ChannelID(), e.UserID())
+				log.Println("Command:", cmdName, e.OptionSummary(), e.ChannelID(), e.UserID())
 			} else {
-				log.Println("Command-DM:", name, e.OptionSummary(), e.ChannelID(), e.UserID())
+				log.Println("Command-DM:", cmdName, e.OptionSummary(), e.ChannelID(), e.UserID())
 			}
 		}
 		handler(e)
