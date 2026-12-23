@@ -1,6 +1,7 @@
 package dc
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -136,13 +137,41 @@ func TestDisgoAllowedMentionsDropsMalformedIDs(t *testing.T) {
 	if len(mentions.Users) != 1 || mentions.Users[0].String() != "502524949551120387" {
 		t.Errorf("users = %v, want just the parseable id", mentions.Users)
 	}
-	if mentions.Roles != nil {
+	if len(mentions.Roles) != 0 {
 		t.Errorf("roles = %v, want none once the unparseable id is dropped", mentions.Roles)
+	}
+	if mentions.Parse == nil || mentions.Roles == nil || mentions.Users == nil {
+		t.Errorf("AllowedMentions slices must be non-nil so JSON marshals [] instead of null: %+v", mentions)
 	}
 
 	var absent *AllowedMentions
 	if absent.disgoAllowedMentions() != nil {
 		t.Error("nil AllowedMentions must stay nil, or it would suppress every mention")
+	}
+}
+
+func TestDisgoAllowedMentionsMarshalsEmptyArraysNotNull(t *testing.T) {
+	update := Message{
+		Content:         "updated content",
+		AllowedMentions: &AllowedMentions{Users: []string{"400000000000000001"}},
+	}.toMessageUpdate()
+
+	raw, err := json.Marshal(update)
+	if err != nil {
+		t.Fatalf("json.Marshal failed: %v", err)
+	}
+	payload := string(raw)
+	if !strings.Contains(payload, `"parse":[]`) {
+		t.Errorf("expected JSON payload to contain \"parse\":[], got %s", payload)
+	}
+	if !strings.Contains(payload, `"roles":[]`) {
+		t.Errorf("expected JSON payload to contain \"roles\":[], got %s", payload)
+	}
+	if !strings.Contains(payload, `"users":["400000000000000001"]`) {
+		t.Errorf("expected JSON payload to contain \"users\":[\"400000000000000001\"], got %s", payload)
+	}
+	if strings.Contains(payload, `:null`) {
+		t.Errorf("expected no null fields in AllowedMentions JSON, got %s", payload)
 	}
 }
 

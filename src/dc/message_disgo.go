@@ -28,10 +28,9 @@ func (t MentionType) disgoMentionType() discord.AllowedMentionType {
 // disgoSnowflakes parses a list of IDs, dropping any that do not parse.
 // Discord would reject a malformed ID anyway, and the facade's mention lists
 // are built from IDs it already received from Discord.
+// Always returns a non-nil slice so discord.AllowedMentions marshals empty
+// lists as [] instead of null.
 func disgoSnowflakes(ids []string) []snowflake.ID {
-	if len(ids) == 0 {
-		return nil
-	}
 	out := make([]snowflake.ID, 0, len(ids))
 	for _, id := range ids {
 		parsed, err := snowflake.Parse(id)
@@ -40,19 +39,18 @@ func disgoSnowflakes(ids []string) []snowflake.ID {
 		}
 		out = append(out, parsed)
 	}
-	if len(out) == 0 {
-		return nil
-	}
 	return out
 }
 
 // disgoAllowedMentions converts a to a *discord.AllowedMentions, returning nil
-// when a is nil.
+// when a is nil. Empty slices are initialized as non-nil so they marshal to []
+// rather than null in Discord REST payloads.
 func (a *AllowedMentions) disgoAllowedMentions() *discord.AllowedMentions {
 	if a == nil {
 		return nil
 	}
 	mentions := &discord.AllowedMentions{
+		Parse: make([]discord.AllowedMentionType, 0, len(a.Parse)),
 		Users: disgoSnowflakes(a.Users),
 		Roles: disgoSnowflakes(a.Roles),
 	}

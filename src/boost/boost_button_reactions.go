@@ -1022,14 +1022,28 @@ func buildCRMessage(contract *Contract, roleMention string) (dc.Message, []strin
 		tipText = "\n-# 💡 Use the Boost Menu to indicate you aren't holding runs."
 	}
 
+	var waitingText string
+	if (contract.PlayStyle == ContractPlaystyleLeaderboard || contract.PlayStyle == ContractPlaystyleFastrun) &&
+		len(allAllowedMentions) > 0 && len(allAllowedMentions) < 11 {
+		waitingMentions := make([]string, 0, len(allAllowedMentions))
+		for _, id := range allAllowedMentions {
+			if nb := contract.Boosters[id]; nb != nil && strings.HasPrefix(nb.Mention, "<@") {
+				waitingMentions = append(waitingMentions, nb.Mention)
+			} else {
+				waitingMentions = append(waitingMentions, fmt.Sprintf("<@%s>", id))
+			}
+		}
+		waitingText = fmt.Sprintf("\n-# Waiting: %s", strings.Join(waitingMentions, " "))
+	}
+
 	mentionSuffix := ""
 	if roleMention != "" {
 		mentionSuffix = " " + roleMention
 	}
 
 	pingHeader := fmt.Sprintf(
-		"**%s** is requesting chicken runs%s!\n-# Check for trucks and incoming tokens before visiting.%s\n",
-		latestName, mentionSuffix, tipText,
+		"**%s** is requesting chicken runs%s!\n-# Check for trucks and incoming tokens before visiting.%s%s\n",
+		latestName, mentionSuffix, tipText, waitingText,
 	)
 	accentColor := crColorFromPct(worstPct)
 
