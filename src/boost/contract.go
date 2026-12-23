@@ -360,7 +360,12 @@ func HandleContractCommand(client dc.Client, e *dc.CommandEvent) {
 				ContractsMutex.RLock()
 				for _, c := range Contracts {
 					if c.ContractID == contractID && strings.EqualFold(c.CoopID, coopID) && c.State != ContractStateArchive {
-						collisionCount++
+						for _, loc := range c.Location {
+							if loc.GuildID == e.GuildID() {
+								collisionCount++
+								break
+							}
+						}
 					}
 				}
 				ContractsMutex.RUnlock()
