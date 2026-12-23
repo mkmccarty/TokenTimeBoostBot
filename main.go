@@ -144,6 +144,7 @@ const slashChill string = "chill"
 const slashRoll string = "roll"
 const slashWatch string = "watch"
 const slashServerWatch string = "server-watch"
+const slashEvent string = "event"
 const slashActAs string = "act-as"
 const slashStatus string = "status"
 const slashGraph string = "graph"
@@ -941,6 +942,11 @@ func setupCommands() {
 		AppCmd:   watch.GetSlashServerWatchCommand(slashServerWatch),
 		Category: CmdCategoryAdmin,
 		Handler:  func(e *dc.CommandEvent) { watch.HandleServerWatch(botClient(), e) },
+	})
+	commandRegistry = append(commandRegistry, CommandDef{
+		AppCmd:   watch.GetSlashEventCommand(slashEvent),
+		Category: CmdCategoryStandard,
+		Handler:  watch.HandleEvent,
 	})
 
 	for _, def := range commandRegistry {
