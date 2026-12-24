@@ -1,4 +1,4 @@
-package boost
+package bottools
 
 import (
 	"bytes"
@@ -16,6 +16,10 @@ import (
 	"unicode/utf8"
 
 	"github.com/mkmccarty/TokenTimeBoostBot/src/config"
+	"golang.org/x/image/font"
+	"golang.org/x/image/font/gofont/goregular"
+	"golang.org/x/image/font/opentype"
+	"golang.org/x/image/font/sfnt"
 )
 
 const (
@@ -24,6 +28,12 @@ const (
 	emojiFetchTimeout      = 3 * time.Second
 	emojiMaxResponseBytes  = 256 * 1024
 	emojiMissRetryDuration = time.Hour
+
+	defaultCJKFontURL      = "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/Korean/NotoSansCJKkr-Regular.otf"
+	defaultCJKFontFilename = "NotoSansCJKkr-Regular.otf"
+	defaultCJKFontCacheDir = "ttbb-data/fonts"
+	cjkFontFetchTimeout    = 20 * time.Second
+	cjkFontMaxBytes        = 32 * 1024 * 1024
 )
 
 type emojiCacheEntry struct {
@@ -39,11 +49,173 @@ var (
 	emojiBaseURL    = defaultTwemojiBaseURL
 	emojiCacheDir   = defaultEmojiCacheDir
 	emojiHTTPCli    = &http.Client{Timeout: emojiFetchTimeout}
+
+	goregularSFNTOnce sync.Once
+	goregularSFNT     *sfnt.Font
+
+	cjkFallbackOnce sync.Once
+	cjkFallbackSFNT *sfnt.Font
+	cjkFontURL      = defaultCJKFontURL
+	cjkFontCacheDir = defaultCJKFontCacheDir
 )
 
-// loadLocalEmojiIcon loads a PNG or GIF icon by name (without extension) from the local emoji/ or banner directory.
+// EmojiMetrics returns the square icon size and horizontal advance for inline emojis matching face.
+func EmojiMetrics(face font.Face) (size, advance int) {
+	ascent := face.Metrics().Ascent.Ceil()
+	size = max(12, ascent)
+	return size, size + 2
+}
+
+// GetGoRegularSFNT parses and caches goregular.TTF once.
+func GetGoRegularSFNT() *sfnt.Font {
+	goregularSFNTOnce.Do(func() {
+		if f, err := opentype.Parse(goregular.TTF); err == nil {
+			goregularSFNT = f
+		}
+	})
+	return goregularSFNT
+}
+
+// GetCJKFallbackSFNT probes cached/banner, Linux, and macOS font paths and caches the first CJK/Hangul font found.
+// If no local font is found, it downloads NotoSansCJKkr-Regular.otf once into ttbb-data/fonts/.
+func GetCJKFallbackSFNT() *sfnt.Font {
+	cjkFallbackOnce.Do(func() {
+		candidates := []string{
+			filepath.Join(cjkFontCacheDir, defaultCJKFontFilename),
+			filepath.Join(config.BannerPath, "NotoSansKR-Regular.ttf"),
+			filepath.Join(config.BannerPath, "NotoSansKR-Regular.otf"),
+			filepath.Join(config.BannerPath, defaultCJKFontFilename),
+			filepath.Join(config.BannerPath, "NotoSansCJK-Regular.ttc"),
+			"./banners/NotoSansKR-Regular.ttf",
+			"./banners/NotoSansKR-Regular.otf",
+			"./banners/" + defaultCJKFontFilename,
+			"./banners/NotoSansCJK-Regular.ttc",
+			"../banners/NotoSansKR-Regular.ttf",
+			"../../banners/NotoSansKR-Regular.ttf",
+			// Linux (Noto CJK / UnDotum)
+			"/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+			"/usr/share/fonts/truetype/noto/NotoSansKR-Regular.ttf",
+			"/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+			"/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
+			"/usr/share/fonts/truetype/unfonts-core/UnDotum.ttf",
+			// macOS
+			"/System/Library/Fonts/Supplemental/AppleGothic.ttf",
+			"/System/Library/Fonts/AppleSDGothicNeo.ttc",
+			"/Library/Fonts/Arial Unicode.ttf",
+		}
+		for _, p := range candidates {
+			if p == "" {
+				continue
+			}
+			data, err := os.ReadFile(p)
+			if err != nil {
+				continue
+			}
+			if sfFont := parseSFNTOrCollection(p, data); sfFont != nil {
+				cjkFallbackSFNT = sfFont
+				return
+			}
+		}
+
+		if sfFont := downloadAndCacheCJKFont(cjkFontURL, cjkFontCacheDir); sfFont != nil {
+			cjkFallbackSFNT = sfFont
+		}
+	})
+	return cjkFallbackSFNT
+}
+
+func parseSFNTOrCollection(path string, data []byte) *sfnt.Font {
+	if strings.HasSuffix(strings.ToLower(path), ".ttc") {
+		coll, err := sfnt.ParseCollection(data)
+		if err != nil || coll.NumFonts() == 0 {
+			return nil
+		}
+		sfFont, err := coll.Font(0)
+		if err != nil {
+			return nil
+		}
+		return sfFont
+	}
+	sfFont, err := sfnt.Parse(data)
+	if err != nil {
+		return nil
+	}
+	return sfFont
+}
+
+func downloadAndCacheCJKFont(url, cacheDir string) *sfnt.Font {
+	if url == "" || cacheDir == "" {
+		return nil
+	}
+	cli := &http.Client{Timeout: cjkFontFetchTimeout}
+	resp, err := cli.Get(url)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, cjkFontMaxBytes))
+	if err != nil {
+		return nil
+	}
+	sfFont, err := sfnt.Parse(data)
+	if err != nil {
+		return nil
+	}
+	if err := os.MkdirAll(cacheDir, 0o755); err == nil {
+		dst := filepath.Join(cacheDir, defaultCJKFontFilename)
+		tmp := dst + ".tmp"
+		if err := os.WriteFile(tmp, data, 0o644); err == nil {
+			_ = os.Rename(tmp, dst)
+		}
+	}
+	return sfFont
+}
+
+func hasSFNTGlyph(f *sfnt.Font, sfBuf *sfnt.Buffer, r rune) bool {
+	if f == nil {
+		return false
+	}
+	idx, err := f.GlyphIndex(sfBuf, r)
+	return err == nil && idx != 0
+}
+
+// ChooseFallbackFace picks fallbackFace (goregular) when it has a glyph for r, otherwise lazily instantiates
+// and uses the CJK/Hangul fallback font face if it supports r.
+func ChooseFallbackFace(r rune, fallbackFace font.Face, cjkFace *font.Face, sfBuf *sfnt.Buffer) font.Face {
+	if hasSFNTGlyph(GetGoRegularSFNT(), sfBuf, r) {
+		return fallbackFace
+	}
+	cjkSFNT := GetCJKFallbackSFNT()
+	if hasSFNTGlyph(cjkSFNT, sfBuf, r) {
+		if *cjkFace == nil {
+			fontSize := 20.0
+			if fallbackFace != nil {
+				if ascent := fallbackFace.Metrics().Ascent.Ceil(); ascent > 0 {
+					fontSize = float64(ascent)
+				}
+			}
+			face, err := opentype.NewFace(cjkSFNT, &opentype.FaceOptions{
+				Size:    fontSize,
+				DPI:     72,
+				Hinting: font.HintingFull,
+			})
+			if err == nil {
+				*cjkFace = face
+			}
+		}
+		if *cjkFace != nil {
+			return *cjkFace
+		}
+	}
+	return fallbackFace
+}
+
+// LoadLocalEmojiIcon loads a PNG or GIF icon by name (without extension) from the local emoji/ or banner directory.
 // Results (including misses) are cached in memory.
-func loadLocalEmojiIcon(name string) image.Image {
+func LoadLocalEmojiIcon(name string) image.Image {
 	if name == "" {
 		return nil
 	}
@@ -117,12 +289,11 @@ func isEmojiRune(r rune) bool {
 	}
 }
 
-// isEmojiCluster reports whether a grapheme cluster is a candidate for Twemoji PNG rendering.
-func isEmojiCluster(cluster string) bool {
+// IsEmojiCluster reports whether a grapheme cluster is a candidate for Twemoji PNG rendering.
+func IsEmojiCluster(cluster string) bool {
 	if cluster == "" {
 		return false
 	}
-	// Fast path: single ASCII rune is never an emoji.
 	if len(cluster) == 1 && cluster[0] < utf8.RuneSelf {
 		return false
 	}
@@ -134,10 +305,10 @@ func isEmojiCluster(cluster string) bool {
 	return false
 }
 
-// emojiClusterCandidates returns the ordered Twemoji hex filename stems to try for a grapheme cluster.
+// EmojiClusterCandidates returns the ordered Twemoji hex filename stems to try for a grapheme cluster.
 // Twemoji strips U+FE0F (variation selector-16) for non-ZWJ sequences; for ZWJ sequences we try both
 // forms so either convention resolves cleanly.
-func emojiClusterCandidates(cluster string) []string {
+func EmojiClusterCandidates(cluster string) []string {
 	hasZWJ := false
 	hasFE0F := false
 	var withFE0F []string
@@ -172,13 +343,13 @@ func emojiClusterCandidates(cluster string) []string {
 	return []string{codeWithout, codeWith}
 }
 
-// loadEmojiImage resolves a Twemoji PNG image for the given grapheme cluster using
+// LoadEmojiImage resolves a Twemoji PNG image for the given grapheme cluster using
 // in-memory cache, on-disk cache, and finally an HTTP fetch. Returns nil if unavailable.
-func loadEmojiImage(cluster string) image.Image {
-	if !isEmojiCluster(cluster) {
+func LoadEmojiImage(cluster string) image.Image {
+	if !IsEmojiCluster(cluster) {
 		return nil
 	}
-	candidates := emojiClusterCandidates(cluster)
+	candidates := EmojiClusterCandidates(cluster)
 	if len(candidates) == 0 {
 		return nil
 	}
@@ -204,10 +375,8 @@ func loadEmojiImage(cluster string) image.Image {
 		}
 
 		if status == http.StatusNotFound {
-			// Permanent miss for this candidate stem.
 			storeEmojiMemCache(code, emojiCacheEntry{missing: true})
 		} else {
-			// Transient network error: back off before retrying.
 			storeEmojiMemCache(code, emojiCacheEntry{
 				missing:    true,
 				retryAfter: time.Now().Add(emojiMissRetryDuration),
