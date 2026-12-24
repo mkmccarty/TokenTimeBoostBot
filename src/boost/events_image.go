@@ -43,7 +43,7 @@ func eventIconFileName(eventType string) string {
 	case "boost-sale":
 		return "icon_lightning.png"
 	case "crafting-sale":
-		return "icon_afx_stone_slot.png"
+		return "icon_afx_craft.png"
 	case "drone-boost":
 		return "icon_drone_boost.png"
 	case "earnings-boost":
@@ -54,8 +54,12 @@ func eventIconFileName(eventType string) string {
 		return "icon_gift_boost.png"
 	case "hab-sale":
 		return "icon_hab_sale.png"
-	case "mission-capacity", "mission-duration", "mission-fuel":
-		return "icon_lightning.png"
+	case "mission-capacity":
+		return "icon_afx_chest_2.png"
+	case "mission-duration":
+		return "icon_afx_mission_duration.png"
+	case "mission-fuel":
+		return "icon_afx_mission_fuel.png"
 	case "piggy-boost":
 		return "icon_piggy_multiply.png"
 	case "piggy-cap-boost":
@@ -67,7 +71,7 @@ func eventIconFileName(eventType string) string {
 	case "research-sale":
 		return "icon_research_sale.png"
 	case "shell-sale":
-		return "icon_hab_sale.png"
+		return "icon_shells_v2.png"
 	case "vehicle-sale":
 		return "icon_vehicle_sale.png"
 	default:
@@ -142,12 +146,15 @@ func loadAndScaleEventIcon(eventType string, size int) image.Image {
 	scaled := image.NewRGBA(image.Rect(0, 0, size, size))
 	xdraw.CatmullRom.Scale(scaled, scaled.Bounds(), src, src.Bounds(), draw.Over, nil)
 
-	// Tint to crisp white using valid premultiplied alpha (R=G=B=A)
-	for y := 0; y < size; y++ {
-		for x := 0; x < size; x++ {
-			_, _, _, a := scaled.At(x, y).RGBA()
-			alpha := uint8(a >> 8)
-			scaled.SetRGBA(x, y, color.RGBA{R: alpha, G: alpha, B: alpha, A: alpha})
+	// Tint to crisp white using valid premultiplied alpha (R=G=B=A), except for
+	// icons that should retain their original colors (e.g. mission-capacity chest).
+	if !keepOriginalEventIconColor(eventType) {
+		for y := 0; y < size; y++ {
+			for x := 0; x < size; x++ {
+				_, _, _, a := scaled.At(x, y).RGBA()
+				alpha := uint8(a >> 8)
+				scaled.SetRGBA(x, y, color.RGBA{R: alpha, G: alpha, B: alpha, A: alpha})
+			}
 		}
 	}
 
@@ -156,6 +163,10 @@ func loadAndScaleEventIcon(eventType string, size int) image.Image {
 	cachedEventIconsLock.Unlock()
 
 	return scaled
+}
+
+func keepOriginalEventIconColor(eventType string) bool {
+	return eventType == "mission-capacity"
 }
 
 // drawGradientCapsule draws a horizontal-gradient pill (or solid color when start == end).
