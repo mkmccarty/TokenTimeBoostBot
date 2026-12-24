@@ -196,7 +196,7 @@ func drawRuneStringInternal(img *image.RGBA, lf loadedFont, fallbackFace font.Fa
 		if emojiImg := bottools.LoadEmojiImage(cluster); emojiImg != nil {
 			if drawEmojis {
 				dstRect := image.Rect(currentX, emojiTopY, currentX+emojiSize, emojiTopY+emojiSize)
-				xdraw.BiLinear.Scale(img, dstRect, emojiImg, emojiImg.Bounds(), xdraw.Over, nil)
+				xdraw.CatmullRom.Scale(img, dstRect, emojiImg, emojiImg.Bounds(), xdraw.Over, nil)
 			}
 			currentX += emojiAdv
 			continue
@@ -227,19 +227,51 @@ func drawRuneStringBoldAt(img *image.RGBA, lf loadedFont, fallbackFace font.Face
 	drawRuneStringInternal(img, lf, fallbackFace, str, startX+1, drawY, c, false)
 }
 
+func isRarityBadgeIcon(name string) bool {
+	return name == "legendary" || name == "epic" || name == "rare"
+}
+
+func drawRarityBadge(img *image.RGBA, name string, dstRect image.Rectangle) {
+	var fill color.RGBA
+	switch name {
+	case "legendary":
+		fill = color.RGBA{R: 0xf5, G: 0xb8, B: 0x00, A: 255}
+	case "epic":
+		fill = color.RGBA{R: 0xa8, G: 0x55, B: 0xf7, A: 255}
+	case "rare":
+		fill = color.RGBA{R: 0x3b, G: 0x82, B: 0xf6, A: 255}
+	default:
+		return
+	}
+	cx := float64(dstRect.Min.X+dstRect.Max.X) / 2.0
+	cy := float64(dstRect.Min.Y+dstRect.Max.Y) / 2.0
+	rad := float64(min(dstRect.Dx(), dstRect.Dy()))/2.0 - 1.0
+	for y := dstRect.Min.Y; y < dstRect.Max.Y; y++ {
+		for x := dstRect.Min.X; x < dstRect.Max.X; x++ {
+			dx := float64(x) + 0.5 - cx
+			dy := float64(y) + 0.5 - cy
+			if dx*dx+dy*dy <= rad*rad {
+				img.Set(x, y, fill)
+			}
+		}
+	}
+}
+
 // RenderTableImage renders a generic table of columns and rows as a PNG image.
 func RenderTableImage(cols []TableImageColumn, rows []TableImageRow) ([]byte, error) {
-	lf := loadContractReportFont(24.0)
-	fallbackFace := loadEmojiFallbackFont(21.0)
+	const scale = 2
+	lf := loadContractReportFont(24.0 * scale)
+	fallbackFace := loadEmojiFallbackFont(21.0 * scale)
 
 	metrics := lf.face.Metrics()
 	ascent := metrics.Ascent.Ceil()
 	descent := metrics.Descent.Ceil()
-	cellPadX := 9
-	padX := 15
-	padY := 15
+	cellPadX := 9 * scale
+	padX := 15 * scale
+	padY := 15 * scale
 
 	emojiSize, _ := emojiMetrics(lf)
+	cellIconSize := max(emojiSize, ascent+descent-2*scale)
 
 	// Compute max pixel width per column
 	colWidths := make([]int, len(cols))
@@ -249,7 +281,7 @@ func RenderTableImage(cols []TableImageColumn, rows []TableImageRow) ([]byte, er
 		if col.IconName != "" {
 			if icon := bottools.LoadLocalEmojiIcon(col.IconName); icon != nil {
 				colHeaderIcons[i] = icon
-				maxW = emojiSize
+				maxW = cellIconSize
 			}
 		}
 		if colHeaderIcons[i] == nil {
@@ -259,8 +291,8 @@ func RenderTableImage(cols []TableImageColumn, rows []TableImageRow) ([]byte, er
 			if i < len(row.Cells) {
 				cell := row.Cells[i]
 				var w int
-				if cell.IconName != "" && bottools.LoadLocalEmojiIcon(cell.IconName) != nil {
-					w = emojiSize
+				if cell.IconName != "" && (bottools.LoadLocalEmojiIcon(cell.IconName) != nil || isRarityBadgeIcon(cell.IconName)) {
+					w = cellIconSize
 				} else {
 					w = measureRuneString(lf, fallbackFace, cell.Text)
 				}
@@ -297,16 +329,16 @@ func RenderTableImage(cols []TableImageColumn, rows []TableImageRow) ([]byte, er
 		}
 	}
 
-	rowH := max(24, ascent+descent+3)
-	headerGap := 6
-	dividerToRowGap := 6
+	rowH := max(24*scale, ascent+descent+4*scale)
+	headerGap := 6 * scale
+	dividerToRowGap := 6 * scale
 	headerH := ascent + descent + headerGap
 
 	dividerExtraH := 0
-	dividerGap := 6
+	dividerGap := 6 * scale
 	for _, row := range rows {
 		if row.DividerAfter {
-			dividerExtraH += dividerGap*2 + 1
+			dividerExtraH += dividerGap*2 + scale
 		}
 	}
 
@@ -344,13 +376,13 @@ func RenderTableImage(cols []TableImageColumn, rows []TableImageRow) ([]byte, er
 		case bottools.StringAlignLeft:
 			drawX = xStart + cellPadX
 		case bottools.StringAlignRight, bottools.StringAlignCenterRight:
-			drawX = xEnd - cellPadX - emojiSize
+			drawX = xEnd - cellPadX - cellIconSize
 		case bottools.StringAlignCenter:
-			drawX = xStart + (w-emojiSize)/2
+			drawX = xStart + (w-cellIconSize)/2
 		}
-		topY := baselineY - ascent + (ascent+descent-emojiSize)/2
-		dstRect := image.Rect(drawX, topY, drawX+emojiSize, topY+emojiSize)
-		xdraw.BiLinear.Scale(img, dstRect, icon, icon.Bounds(), xdraw.Over, nil)
+		topY := baselineY - ascent + (ascent+descent-cellIconSize)/2
+		dstRect := image.Rect(drawX, topY, drawX+cellIconSize, topY+cellIconSize)
+		xdraw.CatmullRom.Scale(img, dstRect, icon, icon.Bounds(), xdraw.Over, nil)
 	}
 
 	// Draw Header
@@ -365,8 +397,37 @@ func RenderTableImage(cols []TableImageColumn, rows []TableImageRow) ([]byte, er
 
 	// Draw Horizontal Divider Line
 	divY := padY + headerH
-	for x := padX; x < imgW-padX; x++ {
-		img.Set(x, divY, dividerColor)
+	for y := divY; y < divY+scale; y++ {
+		for x := padX; x < imgW-padX; x++ {
+			img.Set(x, y, dividerColor)
+		}
+	}
+
+	drawCellIconOrBadgeAt := func(name string, colIdx, baselineY int) bool {
+		icon := bottools.LoadLocalEmojiIcon(name)
+		if icon == nil && !isRarityBadgeIcon(name) {
+			return false
+		}
+		xStart := colX[colIdx]
+		xEnd := colX[colIdx+1]
+		w := colWidths[colIdx]
+		var drawX int
+		switch cols[colIdx].Align {
+		case bottools.StringAlignLeft:
+			drawX = xStart + cellPadX
+		case bottools.StringAlignRight, bottools.StringAlignCenterRight:
+			drawX = xEnd - cellPadX - cellIconSize
+		case bottools.StringAlignCenter:
+			drawX = xStart + (w-cellIconSize)/2
+		}
+		topY := baselineY - ascent + (ascent+descent-cellIconSize)/2
+		dstRect := image.Rect(drawX, topY, drawX+cellIconSize, topY+cellIconSize)
+		if icon != nil {
+			xdraw.CatmullRom.Scale(img, dstRect, icon, icon.Bounds(), xdraw.Over, nil)
+		} else {
+			drawRarityBadge(img, name, dstRect)
+		}
+		return true
 	}
 
 	// Draw Data Rows
@@ -374,21 +435,20 @@ func RenderTableImage(cols []TableImageColumn, rows []TableImageRow) ([]byte, er
 	for _, row := range rows {
 		for cIdx, cell := range row.Cells {
 			if cIdx < len(cols) {
-				if cell.IconName != "" {
-					if icon := bottools.LoadLocalEmojiIcon(cell.IconName); icon != nil {
-						drawCellIconAt(icon, cIdx, currentY)
-						continue
-					}
+				if cell.IconName != "" && drawCellIconOrBadgeAt(cell.IconName, cIdx, currentY) {
+					continue
 				}
 				drawCellTextAt(cell.Text, cIdx, currentY, getColor(cell.Color))
 			}
 		}
 		if row.DividerAfter {
 			lineY := currentY + descent + dividerGap
-			for x := padX; x < imgW-padX; x++ {
-				img.Set(x, lineY, dividerColor)
+			for y := lineY; y < lineY+scale; y++ {
+				for x := padX; x < imgW-padX; x++ {
+					img.Set(x, y, dividerColor)
+				}
 			}
-			currentY += rowH + dividerGap*2 + 1
+			currentY += rowH + dividerGap*2 + scale
 		} else {
 			currentY += rowH
 		}
