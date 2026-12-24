@@ -437,6 +437,35 @@ func TestHandleStonesPage_CloseClearsComponentsAndCache(t *testing.T) {
 	}
 }
 
+func TestHandleStonesPage_ClosePreservesV2Content(t *testing.T) {
+	uuidStr := "test-stones-close-v2-uuid"
+	content := []dc.LayoutComponent{
+		dc.TextDisplay{Content: "Header"},
+		dc.MediaGallery{Items: []dc.MediaItem{{URL: "attachment://stones_report.png"}}},
+		dc.TextDisplay{Content: "Footer"},
+	}
+	stonesCacheMutex.Lock()
+	stonesCacheMap[uuidStr] = stonesCache{
+		uuidStr:        uuidStr,
+		sentV2:         true,
+		lastComponents: content,
+	}
+	stonesCacheMutex.Unlock()
+
+	event := dctest.ComponentButtonEvent("fd_stones#" + uuidStr + "#close")
+	HandleStonesPage(nil, event)
+
+	if event.LastResponse == nil {
+		t.Fatal("expected Close button to send a message update response, got nil")
+	}
+	if event.LastResponse.ComponentsV1 {
+		t.Error("expected V2 Close response to keep ComponentsV1=false")
+	}
+	if len(event.LastResponse.Components) != len(content) {
+		t.Fatalf("expected %d preserved content components, got %d", len(content), len(event.LastResponse.Components))
+	}
+}
+
 func TestGetSlashStones_HasAsImageOption(t *testing.T) {
 	cmd := GetSlashStones("stones")
 	found := false
