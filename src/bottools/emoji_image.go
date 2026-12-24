@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/mkmccarty/TokenTimeBoostBot/src/config"
+	"github.com/mkmccarty/TokenTimeBoostBot/src/ei"
 	"golang.org/x/image/font"
 	"golang.org/x/image/font/gofont/goregular"
 	"golang.org/x/image/font/opentype"
@@ -213,7 +214,8 @@ func ChooseFallbackFace(r rune, fallbackFace font.Face, cjkFace *font.Face, sfBu
 	return fallbackFace
 }
 
-// LoadLocalEmojiIcon loads a PNG or GIF icon by name (without extension) from the local emoji/ or banner directory.
+// LoadLocalEmojiIcon loads a PNG or GIF icon by name (without extension) from the local emoji/ or banner directory,
+// falling back to disk cache and the bot's Discord CDN emoji URL (from ei.EmoteMap) when not present locally.
 // Results (including misses) are cached in memory.
 func LoadLocalEmojiIcon(name string) image.Image {
 	if name == "" {
@@ -223,11 +225,17 @@ func LoadLocalEmojiIcon(name string) image.Image {
 	if entry, ok := localEmojiCache[name]; ok {
 		emojiCacheMu.RUnlock()
 		if entry.missing {
-			return nil
+			if !entry.retryAfter.IsZero() && time.Now().After(entry.retryAfter) {
+				// Retry after transient error backoff.
+			} else {
+				return nil
+			}
+		} else {
+			return entry.img
 		}
-		return entry.img
+	} else {
+		emojiCacheMu.RUnlock()
 	}
-	emojiCacheMu.RUnlock()
 
 	dirs := []string{"emoji", "./emoji", "../emoji", "../../emoji"}
 	if config.BannerPath != "" {
@@ -254,6 +262,37 @@ func LoadLocalEmojiIcon(name string) image.Image {
 			localEmojiCache[name] = emojiCacheEntry{img: img}
 			emojiCacheMu.Unlock()
 			return img
+		}
+	}
+
+	// Check disk cache for previously fetched bot emojis.
+	if img := loadEmojiFromDisk(name); img != nil {
+		emojiCacheMu.Lock()
+		localEmojiCache[name] = emojiCacheEntry{img: img}
+		emojiCacheMu.Unlock()
+		return img
+	}
+
+	// Fallback: fetch from Discord CDN using the bot's registered emoji ID.
+	if rawURL := ei.GetBotEmojiURL(name, 64); rawURL != "" {
+		pngURL := strings.Replace(rawURL, ".webp?", ".png?", 1)
+		pngURL = strings.Replace(pngURL, ".gif?", ".png?", 1)
+		img, status := fetchEmojiFromURL(pngURL)
+		if img != nil {
+			emojiCacheMu.Lock()
+			localEmojiCache[name] = emojiCacheEntry{img: img}
+			emojiCacheMu.Unlock()
+			saveEmojiToDisk(name, img)
+			return img
+		}
+		if status != http.StatusNotFound {
+			emojiCacheMu.Lock()
+			localEmojiCache[name] = emojiCacheEntry{
+				missing:    true,
+				retryAfter: time.Now().Add(emojiMissRetryDuration),
+			}
+			emojiCacheMu.Unlock()
+			return nil
 		}
 	}
 
@@ -447,6 +486,10 @@ func fetchEmojiFromCDN(code string) (image.Image, int) {
 		return nil, http.StatusNotFound
 	}
 	url := strings.TrimRight(emojiBaseURL, "/") + "/" + code + ".png"
+	return fetchEmojiFromURL(url)
+}
+
+func fetchEmojiFromURL(url string) (image.Image, int) {
 	resp, err := emojiHTTPCli.Get(url)
 	if err != nil {
 		return nil, 0
