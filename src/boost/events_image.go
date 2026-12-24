@@ -7,7 +7,9 @@ import (
 	"image/color"
 	"image/draw"
 	"image/png"
+	"io"
 	"math"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -113,7 +115,35 @@ func findEventIconFile(eventType string) string {
 	if _, err := os.Stat(p); err == nil {
 		return p
 	}
+
+	// If the directory scan was skipped due to its cooldown sentinel, fetch the
+	// specific missing icon directly from GitHub.
+	if err := downloadEventIconFromGitHub(fileName, p); err == nil {
+		return p
+	}
 	return ""
+}
+
+const eventIconGitHubBaseURL = "https://raw.githubusercontent.com/mkmccarty/TokenTimeBoostBot/main/emoji/"
+
+func downloadEventIconFromGitHub(fileName, destPath string) error {
+	if err := os.MkdirAll(filepath.Dir(destPath), 0755); err != nil {
+		return err
+	}
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Get(eventIconGitHubBaseURL + fileName)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("unexpected status %d downloading %s", resp.StatusCode, fileName)
+	}
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(destPath, data, 0644)
 }
 
 // loadAndScaleEventIcon loads the event icon PNG, scales it, and tints opaque pixels white

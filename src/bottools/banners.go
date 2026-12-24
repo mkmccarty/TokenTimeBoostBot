@@ -579,7 +579,7 @@ func addLabel(img *image.RGBA, x, y int, label string, face font.Face, textColor
 func DownloadLatestEggImages(localDownloadDir string) error {
 	const successScanCooldown = 7 * 24 * time.Hour
 	const failureScanCooldown = 1 * time.Hour
-	const assetScanVersion = "v2"
+	const assetScanVersion = "v3"
 
 	// Ensure the local download directory exists.
 	if err := os.MkdirAll(localDownloadDir, 0755); err != nil {
