@@ -288,9 +288,10 @@ func TestPrintContractChart_ThresholdIncludesUnplayedContracts(t *testing.T) {
 	}
 
 	// percent = 10 -> filters to < 90% (100 - 10) of speedrun potential
-	components, files := printContractChart("user1", archive, 10, 1, nil, nil, rerunViewTable, "")
+	// Use mobile mode here to assert contract IDs/text presence; image view is tested below.
+	components, files := printContractChart("user1", archive, 10, 1, nil, nil, rerunViewMobile, "")
 	if len(files) != 0 {
-		t.Errorf("expected no files in table view, got %d", len(files))
+		t.Errorf("expected no files in mobile view, got %d", len(files))
 	}
 	if len(components) == 0 {
 		t.Fatalf("expected non-empty components")
@@ -310,28 +311,28 @@ func TestPrintContractChart_ThresholdIncludesUnplayedContracts(t *testing.T) {
 		t.Errorf("expected header to contain 'less than 90%%%% of speedrun potential', got: %s", fullOutput)
 	}
 
-	// idRun had 70% < 90% -> should be included
-	if !strings.Contains(fullOutput, idRun) {
+	// idRun had 70% < 90% -> should be included (mobile view shows contract Name)
+	if !strings.Contains(fullOutput, "Played Contract") {
 		t.Errorf("expected played contract %s with 70%% score to be included", idRun)
 	}
 
 	// idUnplayed was NOT in archive -> should be included with 0% score (< 90%)
-	if !strings.Contains(fullOutput, idUnplayed) {
+	if !strings.Contains(fullOutput, "Unplayed Contract") {
 		t.Errorf("expected unplayed contract %s to be included in threshold chart", idUnplayed)
 	}
 
 	// idPerfect had 100% >= 90% -> should NOT be included
-	if strings.Contains(fullOutput, idPerfect) {
+	if strings.Contains(fullOutput, "Perfect Contract") {
 		t.Errorf("expected perfect score contract %s to be excluded", idPerfect)
 	}
 
 	// idPred was predicted -> should NOT be included
-	if strings.Contains(fullOutput, idPred) {
+	if strings.Contains(fullOutput, "Predicted Contract") {
 		t.Errorf("expected predicted contract %s to be excluded", idPred)
 	}
 
 	// idV1 was version 1 -> should NOT be included
-	if strings.Contains(fullOutput, idV1) {
+	if strings.Contains(fullOutput, "V1 Contract") {
 		t.Errorf("expected v1 contract %s to be excluded", idV1)
 	}
 }
@@ -467,8 +468,8 @@ func TestRenderChartSession_ImageViewAndToggleCycle(t *testing.T) {
 		t.Errorf("expected MediaGallery referencing attachment://rerun_chart.png")
 	}
 
-	// Reset to table and test toggle cycle: table -> mobile -> image -> table
-	session.viewMode = rerunViewTable
+	// Reset to table (which uses image view) and test toggle: image <-> mobile
+	session.viewMode = rerunViewImage
 	session.mobileFriendly = false
 	chartSessionsMutex.Lock()
 	chartSessions[session.uuidStr] = session
@@ -487,10 +488,5 @@ func TestRenderChartSession_ImageViewAndToggleCycle(t *testing.T) {
 	HandleChartReactions(dctest.ComponentButtonEvent("chart#toggleview#" + session.uuidStr))
 	if session.viewMode != rerunViewImage || session.mobileFriendly {
 		t.Errorf("after 2nd toggle: got viewMode=%s mobileFriendly=%v, want image/false", session.viewMode, session.mobileFriendly)
-	}
-
-	HandleChartReactions(dctest.ComponentButtonEvent("chart#toggleview#" + session.uuidStr))
-	if session.viewMode != rerunViewTable || session.mobileFriendly {
-		t.Errorf("after 3rd toggle: got viewMode=%s mobileFriendly=%v, want table/false", session.viewMode, session.mobileFriendly)
 	}
 }

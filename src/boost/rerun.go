@@ -308,7 +308,7 @@ func RerunEval(e dc.InteractionEvent, options dc.OptionValues, eiID string, okay
 		mobileFriendly, _ = strconv.ParseBool(val)
 	}
 
-	chartViewMode := rerunViewTable
+	chartViewMode := rerunViewImage
 	if explicitMobile {
 		if mobileFriendly {
 			chartViewMode = rerunViewMobile
