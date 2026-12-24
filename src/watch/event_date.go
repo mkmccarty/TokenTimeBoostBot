@@ -3,6 +3,7 @@ package watch
 import (
 	"fmt"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -255,6 +256,27 @@ func lookupHoliday(key string) (holidayResolver, bool) {
 	}
 
 	return holidayResolver{}, false
+}
+
+func formatSupportedHolidaysHelp() string {
+	seen := make(map[string]bool)
+	names := make([]string, 0, len(holidayLookup))
+	for _, r := range holidayLookup {
+		if !seen[r.name] {
+			seen[r.name] = true
+			names = append(names, r.name)
+		}
+	}
+	sort.Strings(names)
+
+	var sb strings.Builder
+	sb.WriteString("**`/event history` Date Formats** (records start `2020-01-01`)\n")
+	sb.WriteString("- Exact date: `YYYY-MM-DD` (e.g. `2024-11-05`)\n")
+	sb.WriteString("- Holiday + 2- or 4-digit year (e.g. `Egg Day 2026`, `Egg Day 25`, `fawkes day 22`)\n")
+	sb.WriteString("- Lunar/lunisolar holidays are supported for `2020`–`2027`.\n\n")
+	sb.WriteString("**Supported Holidays:**\n")
+	sb.WriteString(strings.Join(names, ", "))
+	return sb.String()
 }
 
 func parseEventHistoryDate(input string) (time.Time, string, error) {
