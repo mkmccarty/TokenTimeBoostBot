@@ -168,32 +168,26 @@ func eventHistoryDayKey(ev EggEvent) string {
 
 // mergeEventHistoryLocked merges primary and legacy events, keeping primary entries
 // when both sources cover the same event type/ultra flag on the same UTC start date.
+// Deduplicating by day key rather than ID is necessary because Egg, Inc. reuses IDs
+// (e.g. "event-11-5") across years.
 func mergeEventHistoryLocked(primary, legacy []EggEvent) []EggEvent {
-	seenID := make(map[string]bool, len(primary)+len(legacy))
 	seenKey := make(map[string]bool, len(primary)+len(legacy))
 	merged := make([]EggEvent, 0, len(primary)+len(legacy))
 
 	for _, ev := range primary {
-		if ev.ID != "" {
-			if seenID[ev.ID] {
-				continue
-			}
-			seenID[ev.ID] = true
+		key := eventHistoryDayKey(ev)
+		if seenKey[key] {
+			continue
 		}
-		seenKey[eventHistoryDayKey(ev)] = true
+		seenKey[key] = true
 		merged = append(merged, ev)
 	}
 	for _, ev := range legacy {
-		if ev.ID != "" && seenID[ev.ID] {
+		key := eventHistoryDayKey(ev)
+		if seenKey[key] {
 			continue
 		}
-		if seenKey[eventHistoryDayKey(ev)] {
-			continue
-		}
-		if ev.ID != "" {
-			seenID[ev.ID] = true
-		}
-		seenKey[eventHistoryDayKey(ev)] = true
+		seenKey[key] = true
 		merged = append(merged, ev)
 	}
 
@@ -235,7 +229,8 @@ func SortAndSwapEvents(allEventMap map[string]EggEvent, currentEggIncEvents []Eg
 	EventMutex.Unlock()
 }
 
-// AddEventHistory appends any events not already present (by ID) to EventHistory.
+// AddEventHistory appends any events not already present (by type, ultra flag,
+// and UTC start date) to EventHistory.
 func AddEventHistory(events []EggEvent) {
 	if len(events) == 0 {
 		return
@@ -245,16 +240,15 @@ func AddEventHistory(events []EggEvent) {
 
 	seen := make(map[string]bool, len(EventHistory))
 	for _, ev := range EventHistory {
-		if ev.ID != "" {
-			seen[ev.ID] = true
-		}
+		seen[eventHistoryDayKey(ev)] = true
 	}
 	added := false
 	for _, ev := range events {
-		if ev.ID == "" || seen[ev.ID] {
+		key := eventHistoryDayKey(ev)
+		if seen[key] {
 			continue
 		}
-		seen[ev.ID] = true
+		seen[key] = true
 		EventHistory = append(EventHistory, ev)
 		added = true
 	}

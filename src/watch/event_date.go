@@ -222,6 +222,41 @@ func normalizeHolidayKey(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
+func lookupHoliday(key string) (holidayResolver, bool) {
+	if r, ok := holidayLookup[key]; ok {
+		return r, true
+	}
+
+	// Fallback: unique substring match, trying with trailing "day"/"night" stripped if needed.
+	candidates := []string{key}
+	for _, suffix := range []string{" day", " night"} {
+		if trimmed := strings.TrimSpace(strings.TrimSuffix(key, suffix)); trimmed != "" && trimmed != key {
+			candidates = append(candidates, trimmed)
+		}
+	}
+
+	for _, needle := range candidates {
+		if len(needle) < 3 {
+			continue
+		}
+		var match holidayResolver
+		matchedNames := make(map[string]bool)
+		for alias, r := range holidayLookup {
+			if strings.Contains(alias, needle) {
+				if !matchedNames[r.name] {
+					matchedNames[r.name] = true
+					match = r
+				}
+			}
+		}
+		if len(matchedNames) == 1 {
+			return match, true
+		}
+	}
+
+	return holidayResolver{}, false
+}
+
 func parseEventHistoryDate(input string) (time.Time, string, error) {
 	trimmed := strings.Join(strings.Fields(strings.TrimSpace(input)), " ")
 	if trimmed == "" {
@@ -239,7 +274,7 @@ func parseEventHistoryDate(input string) (time.Time, string, error) {
 	}
 
 	key := normalizeHolidayKey(matches[1])
-	resolver, ok := holidayLookup[key]
+	resolver, ok := lookupHoliday(key)
 	if !ok {
 		return time.Time{}, "", fmt.Errorf("unknown holiday %q", matches[1])
 	}

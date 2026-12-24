@@ -56,3 +56,16 @@ func TestLoadLegacyEventDataMergesAndDeduplicates(t *testing.T) {
 		t.Fatalf("expected primary event kept for overlapping day, got %q", EventHistory[1].ID)
 	}
 }
+
+func TestMergeEventHistoryKeepsReusedIDsAcrossYears(t *testing.T) {
+	y2021 := time.Date(2021, time.November, 5, 16, 0, 0, 0, time.UTC)
+	y2024 := time.Date(2024, time.November, 5, 17, 0, 0, 0, time.UTC)
+	primary := []EggEvent{
+		{ID: "event-11-5", EventType: "gift-boost", Message: "2x GIFTS!", StartTime: y2021, EndTime: y2021.Add(24 * time.Hour)},
+		{ID: "event-11-5", EventType: "drone-boost", Message: "4x DRONE REWARDS!", StartTime: y2024, EndTime: y2024.Add(24 * time.Hour)},
+	}
+	merged := mergeEventHistoryLocked(primary, nil)
+	if len(merged) != 2 {
+		t.Fatalf("len(merged) = %d, want 2 (reused IDs across years must be kept)", len(merged))
+	}
+}

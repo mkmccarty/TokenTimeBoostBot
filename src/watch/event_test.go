@@ -101,6 +101,8 @@ func TestParseEventHistoryDate(t *testing.T) {
 		{input: "May Day 2026", want: "2026-05-01"},
 		{input: "Bastille Day 25", want: "2025-07-14"},
 		{input: "Bonfire Night 2025", want: "2025-11-05"},
+		{input: "fawkes day 22", want: "2022-11-05"},
+		{input: "fawkes 24", want: "2024-11-05"},
 		{input: "Remembrance Day 25", want: "2025-11-11"},
 		{input: "China National Day 2025", want: "2025-10-01"},
 		{input: "Double Ten Day 26", want: "2026-10-10"},
