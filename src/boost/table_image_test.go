@@ -40,7 +40,7 @@ func TestTableImageUnescapesDiscordMarkdown(t *testing.T) {
 }
 
 func TestTableImageHangulFallbackFont(t *testing.T) {
-	cjk := getCJKFallbackSFNT()
+	cjk := bottools.GetCJKFallbackSFNT()
 	if cjk == nil {
 		t.Skip("no CJK/Hangul fallback font available on this system")
 	}
@@ -67,10 +67,10 @@ func TestTableImageHangulFallbackFont(t *testing.T) {
 }
 
 func TestTableImageArtifactIconsPNGAndGIF(t *testing.T) {
-	if loadLocalEmojiIcon("defl_T4C") == nil {
+	if bottools.LoadLocalEmojiIcon("defl_T4C") == nil {
 		t.Skip("local emoji assets not available")
 	}
-	if loadLocalEmojiIcon("metr_T4L") == nil {
+	if bottools.LoadLocalEmojiIcon("metr_T4L") == nil {
 		t.Fatalf("expected GIF artifact icon metr_T4L to load")
 	}
 

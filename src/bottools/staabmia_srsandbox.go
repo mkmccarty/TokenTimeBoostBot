@@ -14,11 +14,12 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/clipperhouse/uax29/v2/graphemes"
 	"github.com/mkmccarty/TokenTimeBoostBot/src/config"
 	"github.com/mkmccarty/TokenTimeBoostBot/src/ei"
+	xdraw "golang.org/x/image/draw"
 	"golang.org/x/image/font"
 	"golang.org/x/image/font/basicfont"
-	"golang.org/x/image/font/gofont/goregular"
 	"golang.org/x/image/font/opentype"
 	"golang.org/x/image/font/sfnt"
 	"golang.org/x/image/math/fixed"
@@ -2124,8 +2125,8 @@ func srLoadFont(fontSize float64) srLoadedFont {
 }
 
 func srLoadFallbackFont(fontSize float64) font.Face {
-	sfFont, err := opentype.Parse(goregular.TTF)
-	if err == nil {
+	sfFont := GetGoRegularSFNT()
+	if sfFont != nil {
 		face, err := opentype.NewFace(sfFont, &opentype.FaceOptions{
 			Size:    fontSize,
 			DPI:     72,
@@ -2165,12 +2166,23 @@ func srMeasureString(lf srLoadedFont, fallback font.Face, str string) int {
 	if allGame {
 		return font.MeasureString(lf.face, str).Ceil()
 	}
+	_, emojiAdv := EmojiMetrics(lf.face)
+	var cjkFace font.Face
 	totalW := 0
-	for _, r := range str {
-		if srIsGameFontRune(lf, &sfBuf, r) {
-			totalW += font.MeasureString(lf.face, string(r)).Ceil()
-		} else {
-			totalW += font.MeasureString(fallback, string(r)).Ceil()
+	it := graphemes.FromString(str)
+	for it.Next() {
+		cluster := it.Value()
+		if LoadEmojiImage(cluster) != nil {
+			totalW += emojiAdv
+			continue
+		}
+		for _, r := range cluster {
+			if srIsGameFontRune(lf, &sfBuf, r) {
+				totalW += font.MeasureString(lf.face, string(r)).Ceil()
+			} else {
+				f := ChooseFallbackFace(r, fallback, &cjkFace, &sfBuf)
+				totalW += font.MeasureString(f, string(r)).Ceil()
+			}
 		}
 	}
 	return totalW
@@ -2206,21 +2218,40 @@ func srDrawString(img *image.RGBA, lf srLoadedFont, fallback font.Face, str stri
 		d.DrawString(str)
 		return
 	}
+	metrics := lf.face.Metrics()
+	ascent := metrics.Ascent.Ceil()
+	descent := metrics.Descent.Ceil()
+	emojiSize, emojiAdv := EmojiMetrics(lf.face)
+	emojiTopY := drawY - ascent + (ascent+descent-emojiSize)/2
+
+	var cjkFace font.Face
 	curX := startX
-	for _, r := range str {
-		rStr := string(r)
-		f := fallback
-		if srIsGameFontRune(lf, &sfBuf, r) {
-			f = lf.face
+	it := graphemes.FromString(str)
+	for it.Next() {
+		cluster := it.Value()
+		if emojiImg := LoadEmojiImage(cluster); emojiImg != nil {
+			dstRect := image.Rect(curX, emojiTopY, curX+emojiSize, emojiTopY+emojiSize)
+			xdraw.BiLinear.Scale(img, dstRect, emojiImg, emojiImg.Bounds(), xdraw.Over, nil)
+			curX += emojiAdv
+			continue
 		}
-		d := &font.Drawer{
-			Dst:  img,
-			Src:  image.NewUniform(c),
-			Face: f,
-			Dot:  fixed.Point26_6{X: fixed.I(curX), Y: fixed.I(drawY)},
+		for _, r := range cluster {
+			rStr := string(r)
+			var f font.Face
+			if srIsGameFontRune(lf, &sfBuf, r) {
+				f = lf.face
+			} else {
+				f = ChooseFallbackFace(r, fallback, &cjkFace, &sfBuf)
+			}
+			d := &font.Drawer{
+				Dst:  img,
+				Src:  image.NewUniform(c),
+				Face: f,
+				Dot:  fixed.Point26_6{X: fixed.I(curX), Y: fixed.I(drawY)},
+			}
+			d.DrawString(rStr)
+			curX += font.MeasureString(f, rStr).Ceil()
 		}
-		d.DrawString(rStr)
-		curX += font.MeasureString(f, rStr).Ceil()
 	}
 }
 

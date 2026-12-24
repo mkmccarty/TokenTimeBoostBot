@@ -8,8 +8,6 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
-	"strings"
-	"sync"
 
 	"github.com/clipperhouse/uax29/v2/graphemes"
 	"github.com/mkmccarty/TokenTimeBoostBot/src/bottools"
@@ -18,7 +16,6 @@ import (
 	xdraw "golang.org/x/image/draw"
 	"golang.org/x/image/font"
 	"golang.org/x/image/font/basicfont"
-	"golang.org/x/image/font/gofont/goregular"
 	"golang.org/x/image/font/opentype"
 	"golang.org/x/image/font/sfnt"
 	"golang.org/x/image/math/fixed"
@@ -80,88 +77,8 @@ func loadContractReportFont(fontSize float64) loadedFont {
 	return loadedFont{face: basicfont.Face7x13, sfntFont: nil}
 }
 
-var (
-	goregularSFNTOnce sync.Once
-	goregularSFNT     *sfnt.Font
-
-	cjkFallbackOnce sync.Once
-	cjkFallbackSFNT *sfnt.Font
-)
-
-func getGoRegularSFNT() *sfnt.Font {
-	goregularSFNTOnce.Do(func() {
-		if f, err := opentype.Parse(goregular.TTF); err == nil {
-			goregularSFNT = f
-		}
-	})
-	return goregularSFNT
-}
-
-func getCJKFallbackSFNT() *sfnt.Font {
-	cjkFallbackOnce.Do(func() {
-		candidates := []string{
-			filepath.Join(config.BannerPath, "NotoSansKR-Regular.ttf"),
-			filepath.Join(config.BannerPath, "NotoSansKR-Regular.otf"),
-			filepath.Join(config.BannerPath, "NotoSansCJKkr-Regular.otf"),
-			filepath.Join(config.BannerPath, "NotoSansCJK-Regular.ttc"),
-			"./banners/NotoSansKR-Regular.ttf",
-			"./banners/NotoSansKR-Regular.otf",
-			"./banners/NotoSansCJKkr-Regular.otf",
-			"./banners/NotoSansCJK-Regular.ttc",
-			"../banners/NotoSansKR-Regular.ttf",
-			"../../banners/NotoSansKR-Regular.ttf",
-			// Linux (Noto CJK / UnDotum)
-			"/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-			"/usr/share/fonts/truetype/noto/NotoSansKR-Regular.ttf",
-			"/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
-			"/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
-			"/usr/share/fonts/truetype/unfonts-core/UnDotum.ttf",
-			// macOS
-			"/System/Library/Fonts/Supplemental/AppleGothic.ttf",
-			"/System/Library/Fonts/AppleSDGothicNeo.ttc",
-			"/Library/Fonts/Arial Unicode.ttf",
-		}
-		for _, p := range candidates {
-			if p == "" {
-				continue
-			}
-			data, err := os.ReadFile(p)
-			if err != nil {
-				continue
-			}
-			var sfFont *sfnt.Font
-			if strings.HasSuffix(strings.ToLower(p), ".ttc") {
-				coll, err := sfnt.ParseCollection(data)
-				if err != nil || coll.NumFonts() == 0 {
-					continue
-				}
-				sfFont, err = coll.Font(0)
-				if err != nil {
-					continue
-				}
-			} else {
-				sfFont, err = sfnt.Parse(data)
-				if err != nil {
-					continue
-				}
-			}
-			cjkFallbackSFNT = sfFont
-			return
-		}
-	})
-	return cjkFallbackSFNT
-}
-
-func hasSFNTGlyph(f *sfnt.Font, sfBuf *sfnt.Buffer, r rune) bool {
-	if f == nil {
-		return false
-	}
-	idx, err := f.GlyphIndex(sfBuf, r)
-	return err == nil && idx != 0
-}
-
 func loadEmojiFallbackFont(fontSize float64) font.Face {
-	sfFont := getGoRegularSFNT()
+	sfFont := bottools.GetGoRegularSFNT()
 	if sfFont != nil {
 		face, err := opentype.NewFace(sfFont, &opentype.FaceOptions{
 			Size:    fontSize,
@@ -173,35 +90,6 @@ func loadEmojiFallbackFont(fontSize float64) font.Face {
 		}
 	}
 	return basicfont.Face7x13
-}
-
-func chooseFallbackFace(r rune, fallbackFace font.Face, cjkFace *font.Face, sfBuf *sfnt.Buffer) font.Face {
-	if hasSFNTGlyph(getGoRegularSFNT(), sfBuf, r) {
-		return fallbackFace
-	}
-	cjkSFNT := getCJKFallbackSFNT()
-	if hasSFNTGlyph(cjkSFNT, sfBuf, r) {
-		if *cjkFace == nil {
-			fontSize := 20.0
-			if fallbackFace != nil {
-				if ascent := fallbackFace.Metrics().Ascent.Ceil(); ascent > 0 {
-					fontSize = float64(ascent)
-				}
-			}
-			face, err := opentype.NewFace(cjkSFNT, &opentype.FaceOptions{
-				Size:    fontSize,
-				DPI:     72,
-				Hinting: font.HintingFull,
-			})
-			if err == nil {
-				*cjkFace = face
-			}
-		}
-		if *cjkFace != nil {
-			return *cjkFace
-		}
-	}
-	return fallbackFace
 }
 
 func isGameFontRune(lf loadedFont, sfBuf *sfnt.Buffer, r rune) bool {
@@ -216,9 +104,7 @@ func isGameFontRune(lf loadedFont, sfBuf *sfnt.Buffer, r rune) bool {
 }
 
 func emojiMetrics(lf loadedFont) (size, advance int) {
-	ascent := lf.face.Metrics().Ascent.Ceil()
-	size = max(12, ascent)
-	return size, size + 2
+	return bottools.EmojiMetrics(lf.face)
 }
 
 func measureRuneString(lf loadedFont, fallbackFace font.Face, str string) int {
@@ -244,7 +130,7 @@ func measureRuneString(lf loadedFont, fallbackFace font.Face, str string) int {
 	it := graphemes.FromString(str)
 	for it.Next() {
 		cluster := it.Value()
-		if loadEmojiImage(cluster) != nil {
+		if bottools.LoadEmojiImage(cluster) != nil {
 			totalW += emojiAdv
 			continue
 		}
@@ -252,7 +138,7 @@ func measureRuneString(lf loadedFont, fallbackFace font.Face, str string) int {
 			if isGameFontRune(lf, &sfBuf, r) {
 				totalW += font.MeasureString(lf.face, string(r)).Ceil()
 			} else {
-				f := chooseFallbackFace(r, fallbackFace, &cjkFace, &sfBuf)
+				f := bottools.ChooseFallbackFace(r, fallbackFace, &cjkFace, &sfBuf)
 				totalW += font.MeasureString(f, string(r)).Ceil()
 			}
 		}
@@ -307,7 +193,7 @@ func drawRuneStringInternal(img *image.RGBA, lf loadedFont, fallbackFace font.Fa
 	it := graphemes.FromString(str)
 	for it.Next() {
 		cluster := it.Value()
-		if emojiImg := loadEmojiImage(cluster); emojiImg != nil {
+		if emojiImg := bottools.LoadEmojiImage(cluster); emojiImg != nil {
 			if drawEmojis {
 				dstRect := image.Rect(currentX, emojiTopY, currentX+emojiSize, emojiTopY+emojiSize)
 				xdraw.BiLinear.Scale(img, dstRect, emojiImg, emojiImg.Bounds(), xdraw.Over, nil)
@@ -321,7 +207,7 @@ func drawRuneStringInternal(img *image.RGBA, lf loadedFont, fallbackFace font.Fa
 			if isGameFontRune(lf, &sfBuf, r) {
 				f = lf.face
 			} else {
-				f = chooseFallbackFace(r, fallbackFace, &cjkFace, &sfBuf)
+				f = bottools.ChooseFallbackFace(r, fallbackFace, &cjkFace, &sfBuf)
 			}
 			d := &font.Drawer{
 				Dst:  img,
@@ -361,7 +247,7 @@ func RenderTableImage(cols []TableImageColumn, rows []TableImageRow) ([]byte, er
 	for i, col := range cols {
 		var maxW int
 		if col.IconName != "" {
-			if icon := loadLocalEmojiIcon(col.IconName); icon != nil {
+			if icon := bottools.LoadLocalEmojiIcon(col.IconName); icon != nil {
 				colHeaderIcons[i] = icon
 				maxW = emojiSize
 			}
@@ -373,7 +259,7 @@ func RenderTableImage(cols []TableImageColumn, rows []TableImageRow) ([]byte, er
 			if i < len(row.Cells) {
 				cell := row.Cells[i]
 				var w int
-				if cell.IconName != "" && loadLocalEmojiIcon(cell.IconName) != nil {
+				if cell.IconName != "" && bottools.LoadLocalEmojiIcon(cell.IconName) != nil {
 					w = emojiSize
 				} else {
 					w = measureRuneString(lf, fallbackFace, cell.Text)
@@ -489,7 +375,7 @@ func RenderTableImage(cols []TableImageColumn, rows []TableImageRow) ([]byte, er
 		for cIdx, cell := range row.Cells {
 			if cIdx < len(cols) {
 				if cell.IconName != "" {
-					if icon := loadLocalEmojiIcon(cell.IconName); icon != nil {
+					if icon := bottools.LoadLocalEmojiIcon(cell.IconName); icon != nil {
 						drawCellIconAt(icon, cIdx, currentY)
 						continue
 					}

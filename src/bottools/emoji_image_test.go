@@ -1,4 +1,4 @@
-package boost
+package bottools
 
 import (
 	"bytes"
@@ -13,7 +13,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mkmccarty/TokenTimeBoostBot/src/bottools"
+	"golang.org/x/image/font/gofont/goregular"
 )
 
 func makeSolidTestPNG(t *testing.T, c color.RGBA, size int) []byte {
@@ -72,8 +72,8 @@ func TestIsEmojiCluster(t *testing.T) {
 		{"👨‍💻", true},
 	}
 	for _, tc := range tests {
-		if got := isEmojiCluster(tc.cluster); got != tc.want {
-			t.Errorf("isEmojiCluster(%q) = %v, want %v", tc.cluster, got, tc.want)
+		if got := IsEmojiCluster(tc.cluster); got != tc.want {
+			t.Errorf("IsEmojiCluster(%q) = %v, want %v", tc.cluster, got, tc.want)
 		}
 	}
 }
@@ -90,14 +90,14 @@ func TestEmojiClusterCandidates(t *testing.T) {
 		{"👨‍💻", []string{"1f468-200d-1f4bb"}},
 	}
 	for _, tc := range tests {
-		got := emojiClusterCandidates(tc.cluster)
+		got := EmojiClusterCandidates(tc.cluster)
 		if !reflect.DeepEqual(got, tc.want) {
-			t.Errorf("emojiClusterCandidates(%q) = %v, want %v", tc.cluster, got, tc.want)
+			t.Errorf("EmojiClusterCandidates(%q) = %v, want %v", tc.cluster, got, tc.want)
 		}
 	}
 }
 
-func TestLoadEmojiImageFetchesCachesAndRenders(t *testing.T) {
+func TestLoadEmojiImageAndSRSandboxRender(t *testing.T) {
 	rocketPNG := makeSolidTestPNG(t, color.RGBA{R: 0xff, G: 0x00, B: 0x00, A: 0xff}, 72)
 	heartPNG := makeSolidTestPNG(t, color.RGBA{R: 0x00, G: 0xff, B: 0x00, A: 0xff}, 72)
 
@@ -119,14 +119,13 @@ func TestLoadEmojiImageFetchesCachesAndRenders(t *testing.T) {
 	cacheDir := t.TempDir()
 	resetEmojiCacheForTest(t, srv.URL, cacheDir)
 
-	if img := loadEmojiImage("🚀"); img == nil {
+	if img := LoadEmojiImage("🚀"); img == nil {
 		t.Fatal("expected rocket emoji image to load")
 	}
-	if img := loadEmojiImage("❤️"); img == nil {
+	if img := LoadEmojiImage("❤️"); img == nil {
 		t.Fatal("expected heart emoji image to load via stripped fe0f")
 	}
-	// Second load must hit memory cache.
-	if img := loadEmojiImage("🚀"); img == nil {
+	if img := LoadEmojiImage("🚀"); img == nil {
 		t.Fatal("expected cached rocket emoji image")
 	}
 	if hits["1f680.png"] != 1 {
@@ -135,41 +134,44 @@ func TestLoadEmojiImageFetchesCachesAndRenders(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(cacheDir, "1f680.png")); err != nil {
 		t.Fatalf("expected 1f680.png to be written to disk cache: %v", err)
 	}
-
-	// Missing emoji falls back cleanly without error.
-	if img := loadEmojiImage("🛸"); img != nil {
+	if img := LoadEmojiImage("🛸"); img != nil {
 		t.Fatal("expected nil for unserved emoji")
 	}
 
-	// Verify table rendering and alignment measurement.
-	lf := loadContractReportFont(24.0)
-	fallback := loadEmojiFallbackFont(21.0)
-	_, emojiAdv := emojiMetrics(lf)
-	oneEmojiW := measureRuneString(lf, fallback, "Alice 🚀")
-	twoEmojiW := measureRuneString(lf, fallback, "Alice 🚀🚀")
+	// Verify SR Sandbox table measurement & PNG rendering with emoji + Hangul.
+	bodyFont := srLoadFont(20.0)
+	bodyFallback := srLoadFallbackFont(18.0)
+	_, emojiAdv := EmojiMetrics(bodyFont.face)
+	oneEmojiW := srMeasureString(bodyFont, bodyFallback, "Alice 🚀")
+	twoEmojiW := srMeasureString(bodyFont, bodyFallback, "Alice 🚀🚀")
 	if twoEmojiW != oneEmojiW+emojiAdv {
-		t.Fatalf("expected width %d (one %d + emojiAdv %d), got %d", oneEmojiW+emojiAdv, oneEmojiW, emojiAdv, twoEmojiW)
+		t.Fatalf("expected SR Sandbox width %d, got %d", oneEmojiW+emojiAdv, twoEmojiW)
 	}
 
-	cols := []TableImageColumn{
-		{Label: "Player", Align: bottools.StringAlignLeft},
-		{Label: "Score", Align: bottools.StringAlignRight},
-	}
-	rows := []TableImageRow{
-		{Cells: []TableImageCell{{Text: "Alice 🚀"}, {Text: "100"}}},
-		{Cells: []TableImageCell{{Text: "Bob ❤️"}, {Text: "95"}}},
-		{Cells: []TableImageCell{{Text: "Carol 🛸"}, {Text: "90"}}},
-	}
-	imgBytes, err := RenderTableImage(cols, rows)
+	imgBytes, err := RenderSRSandboxTableImage(SRSandboxTableData{
+		Title: "SR Sandbox Test",
+		PlayerColumns: []SRSandboxTableColumn{
+			{Label: "Player", Align: StringAlignLeft},
+			{Label: "Score", Align: StringAlignRight},
+		},
+		PlayerRows: []SRSandboxTableRow{
+			{Cells: []SRSandboxTableCell{
+				{Lines: []SRSandboxTableLine{{Text: "Alice 🚀"}}},
+				{Lines: []SRSandboxTableLine{{Text: "100"}}},
+			}},
+			{Cells: []SRSandboxTableCell{
+				{Lines: []SRSandboxTableLine{{Text: "무모한 해석9"}}},
+				{Lines: []SRSandboxTableLine{{Text: "95"}}},
+			}},
+		},
+	})
 	if err != nil {
-		t.Fatalf("RenderTableImage failed: %v", err)
+		t.Fatalf("RenderSRSandboxTableImage failed: %v", err)
 	}
 	decoded, err := png.Decode(bytes.NewReader(imgBytes))
 	if err != nil {
-		t.Fatalf("failed to decode rendered PNG: %v", err)
+		t.Fatalf("decode SR Sandbox PNG failed: %v", err)
 	}
-
-	// Ensure at least one pure-red pixel from the rocket PNG was composited into the table image.
 	foundRed := false
 	b := decoded.Bounds()
 	for y := b.Min.Y; y < b.Max.Y && !foundRed; y++ {
@@ -182,6 +184,23 @@ func TestLoadEmojiImageFetchesCachesAndRenders(t *testing.T) {
 		}
 	}
 	if !foundRed {
-		t.Fatal("expected rendered table image to contain composited rocket emoji pixels")
+		t.Fatal("expected SR Sandbox PNG to contain composited rocket emoji pixels")
+	}
+}
+
+func TestDownloadAndCacheCJKFont(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(goregular.TTF)
+	}))
+	defer srv.Close()
+
+	cacheDir := t.TempDir()
+	sfFont := downloadAndCacheCJKFont(srv.URL, cacheDir)
+	if sfFont == nil {
+		t.Fatal("expected downloadAndCacheCJKFont to parse and return font")
+	}
+	cachedPath := filepath.Join(cacheDir, defaultCJKFontFilename)
+	if _, err := os.Stat(cachedPath); err != nil {
+		t.Fatalf("expected font to be cached at %s: %v", cachedPath, err)
 	}
 }
