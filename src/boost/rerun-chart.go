@@ -67,10 +67,11 @@ func normalizeRerunViewMode(mode string) string {
 	switch strings.ToLower(strings.TrimSpace(mode)) {
 	case rerunViewMobile:
 		return rerunViewMobile
-	case rerunViewImage:
-		return rerunViewImage
+	case rerunViewTable, rerunViewImage:
+		fallthrough
 	default:
-		return rerunViewTable
+		// Image view is currently used as the table view; legacy text table code is kept hidden below.
+		return rerunViewImage
 	}
 }
 
@@ -712,7 +713,7 @@ func renderChartSession(session *chartSession) ([]dc.LayoutComponent, []dc.File)
 		if session.mobileFriendly {
 			viewMode = rerunViewMobile
 		} else {
-			viewMode = rerunViewTable
+			viewMode = rerunViewImage
 		}
 	}
 
@@ -1154,14 +1155,11 @@ func buildChartControls(session *chartSession, totalPages int) []dc.LayoutCompon
 		if session.mobileFriendly {
 			viewMode = rerunViewMobile
 		} else {
-			viewMode = rerunViewTable
+			viewMode = rerunViewImage
 		}
 	}
 	viewLabel := "Mobile View"
-	switch viewMode {
-	case rerunViewMobile:
-		viewLabel = "Image View"
-	case rerunViewImage:
+	if viewMode == rerunViewMobile {
 		viewLabel = "Table View"
 	}
 	actionButtons = append(actionButtons, dc.Button{
@@ -1295,21 +1293,17 @@ func HandleChartReactions(e *dc.ComponentEvent) {
 			if session.mobileFriendly {
 				curMode = rerunViewMobile
 			} else {
-				curMode = rerunViewTable
+				curMode = rerunViewImage
 			}
 		}
-		switch curMode {
-		case rerunViewTable:
+		if curMode == rerunViewMobile {
+			session.viewMode = rerunViewImage
+			session.mobileFriendly = false
+			farmerstate.SetMiscSettingString(session.userID, "rerunMobileFriendly", "false")
+		} else {
 			session.viewMode = rerunViewMobile
 			session.mobileFriendly = true
 			farmerstate.SetMiscSettingString(session.userID, "rerunMobileFriendly", "true")
-		case rerunViewMobile:
-			session.viewMode = rerunViewImage
-			session.mobileFriendly = false
-		default:
-			session.viewMode = rerunViewTable
-			session.mobileFriendly = false
-			farmerstate.SetMiscSettingString(session.userID, "rerunMobileFriendly", "false")
 		}
 		farmerstate.SetMiscSettingString(session.userID, rerunViewModeMiscKey, session.viewMode)
 	case "togglesiab":
