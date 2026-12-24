@@ -282,24 +282,42 @@ func RerunEval(e dc.InteractionEvent, options dc.OptionValues, eiID string, okay
 
 	userID := farmerstate.GetEffectiveUserID(e.UserID(), e.ChannelID())
 
+	explicitMobile := false
 	mobileFriendly := farmerstate.GetMiscSettingString(userID, "rerunMobileFriendly") == "true"
 	if opt, ok := options.Bool("chart-mobile-friendly"); ok {
 		mobileFriendly = opt
+		explicitMobile = true
 		farmerstate.SetMiscSettingString(userID, "rerunMobileFriendly", strconv.FormatBool(mobileFriendly))
 	} else if opt, ok := options.Bool("predictions-mobile-friendly"); ok {
 		mobileFriendly = opt
+		explicitMobile = true
 		farmerstate.SetMiscSettingString(userID, "rerunMobileFriendly", strconv.FormatBool(mobileFriendly))
 	} else if opt, ok := options.Bool("threshold-mobile-friendly"); ok {
 		mobileFriendly = opt
+		explicitMobile = true
 		farmerstate.SetMiscSettingString(userID, "rerunMobileFriendly", strconv.FormatBool(mobileFriendly))
 	} else if opt, ok := options.Bool("season-mobile-friendly"); ok {
 		mobileFriendly = opt
+		explicitMobile = true
 		farmerstate.SetMiscSettingString(userID, "rerunMobileFriendly", strconv.FormatBool(mobileFriendly))
 	} else if opt, ok := options.Bool("leaderboard-mobile-friendly"); ok {
 		mobileFriendly = opt
+		explicitMobile = true
 		farmerstate.SetMiscSettingString(userID, "rerunMobileFriendly", strconv.FormatBool(mobileFriendly))
 	} else if val := farmerstate.GetMiscSettingString(userID, "rerunMobileFriendly"); val != "" {
 		mobileFriendly, _ = strconv.ParseBool(val)
+	}
+
+	chartViewMode := rerunViewTable
+	if explicitMobile {
+		if mobileFriendly {
+			chartViewMode = rerunViewMobile
+		}
+		farmerstate.SetMiscSettingString(userID, rerunViewModeMiscKey, chartViewMode)
+	} else if val := farmerstate.GetMiscSettingString(userID, rerunViewModeMiscKey); val != "" {
+		chartViewMode = normalizeRerunViewMode(val)
+	} else if mobileFriendly {
+		chartViewMode = rerunViewMobile
 	}
 
 	// Do I know the user's IGN?
@@ -332,7 +350,7 @@ func RerunEval(e dc.InteractionEvent, options dc.OptionValues, eiID string, okay
 	} else if len(contractIDList) == 1 {
 		components = printActiveContractDetails(userID, archive, contractIDList[0])
 	} else {
-		components = printContractChart(userID, archive, percent, page, contractIDList, contractDayMap, mobileFriendly, seasonScope)
+		components, files = printContractChart(userID, archive, percent, page, contractIDList, contractDayMap, chartViewMode, seasonScope)
 	}
 
 	if err = e.Followup(dc.Message{Components: components, Files: files}); err != nil {

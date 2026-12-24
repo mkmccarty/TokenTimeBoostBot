@@ -28,9 +28,10 @@ type TableImageColumn struct {
 }
 
 type TableImageCell struct {
-	Text     string
-	IconName string // optional local PNG/GIF name in emoji/ (without extension), falls back to Text
-	Color    string // "green", "red", "blue", or "" (default)
+	Text             string
+	IconName         string // optional local PNG/GIF name in emoji/ (without extension), falls back to Text
+	TrailingIconName string // optional local PNG/GIF name in emoji/ rendered immediately after Text
+	Color            string // "green", "red", "blue", or "" (default)
 }
 
 type TableImageRow struct {
@@ -295,6 +296,9 @@ func RenderTableImage(cols []TableImageColumn, rows []TableImageRow) ([]byte, er
 					w = cellIconSize
 				} else {
 					w = measureRuneString(lf, fallbackFace, cell.Text)
+					if cell.TrailingIconName != "" && bottools.LoadLocalEmojiIcon(cell.TrailingIconName) != nil {
+						w += 3*scale + cellIconSize
+					}
 				}
 				if w > maxW {
 					maxW = w
@@ -430,6 +434,41 @@ func RenderTableImage(cols []TableImageColumn, rows []TableImageRow) ([]byte, er
 		return true
 	}
 
+	drawCellTextAndIconAt := func(cell TableImageCell, colIdx, drawY int, c color.Color) {
+		textW := measureRuneString(lf, fallbackFace, cell.Text)
+		var trailIcon image.Image
+		if cell.TrailingIconName != "" {
+			trailIcon = bottools.LoadLocalEmojiIcon(cell.TrailingIconName)
+		}
+		totalW := textW
+		iconGap := 3 * scale
+		if trailIcon != nil {
+			totalW += iconGap + cellIconSize
+		}
+
+		xStart := colX[colIdx]
+		xEnd := colX[colIdx+1]
+		w := colWidths[colIdx]
+
+		var drawX int
+		switch cols[colIdx].Align {
+		case bottools.StringAlignLeft:
+			drawX = xStart + cellPadX
+		case bottools.StringAlignRight, bottools.StringAlignCenterRight:
+			drawX = xEnd - cellPadX - totalW
+		case bottools.StringAlignCenter:
+			drawX = xStart + (w-totalW)/2
+		}
+
+		drawRuneStringAt(img, lf, fallbackFace, cell.Text, drawX, drawY, c)
+		if trailIcon != nil {
+			iconX := drawX + textW + iconGap
+			topY := drawY - ascent + (ascent+descent-cellIconSize)/2
+			dstRect := image.Rect(iconX, topY, iconX+cellIconSize, topY+cellIconSize)
+			xdraw.CatmullRom.Scale(img, dstRect, trailIcon, trailIcon.Bounds(), xdraw.Over, nil)
+		}
+	}
+
 	// Draw Data Rows
 	currentY := divY + dividerToRowGap + ascent
 	for _, row := range rows {
@@ -438,7 +477,7 @@ func RenderTableImage(cols []TableImageColumn, rows []TableImageRow) ([]byte, er
 				if cell.IconName != "" && drawCellIconOrBadgeAt(cell.IconName, cIdx, currentY) {
 					continue
 				}
-				drawCellTextAt(cell.Text, cIdx, currentY, getColor(cell.Color))
+				drawCellTextAndIconAt(cell, cIdx, currentY, getColor(cell.Color))
 			}
 		}
 		if row.DividerAfter {
