@@ -300,6 +300,7 @@ func sendStonesPageMode(client dc.Client, e dc.InteractionEvent, newMessage bool
 	}
 
 	cache.sentV2 = true
+	cache.lastComponents = append([]dc.LayoutComponent(nil), v2Components...)
 	cache.page = page + 1
 
 	currentMode := "table"
@@ -441,7 +442,11 @@ func HandleStonesPage(client dc.Client, e *dc.ComponentEvent) {
 			ClearComponents: true,
 		}
 		if closedCache.sentV2 {
-			updateMsg.Components = []dc.LayoutComponent{dc.TextDisplay{Content: "Stones Report closed."}}
+			if len(closedCache.lastComponents) > 0 {
+				updateMsg.Components = closedCache.lastComponents
+			} else {
+				updateMsg.Components = []dc.LayoutComponent{dc.TextDisplay{Content: "Stones Report closed."}}
+			}
 		} else {
 			updateMsg.Content = e.MessageContent()
 			updateMsg.ComponentsV1 = true
@@ -537,6 +542,7 @@ type stonesCache struct {
 	displayTiles        bool
 	imageTable          bool
 	sentV2              bool
+	lastComponents      []dc.LayoutComponent
 	tableData           stonesTableData
 	header              string
 	footer              string
