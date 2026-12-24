@@ -32,12 +32,16 @@ type APIError struct {
 	StatusCode int
 	Code       int
 	Message    string
+	Errors     string
 }
 
 // Error implements error.
 func (e *APIError) Error() string {
 	if e.Message == "" {
 		return fmt.Sprintf("discord: HTTP %d", e.StatusCode)
+	}
+	if e.Errors != "" {
+		return fmt.Sprintf("discord: HTTP %d (%d): %s %s", e.StatusCode, e.Code, e.Message, e.Errors)
 	}
 	return fmt.Sprintf("discord: HTTP %d (%d): %s", e.StatusCode, e.Code, e.Message)
 }
@@ -61,6 +65,9 @@ func apiErrorFrom(err *rest.Error) *APIError {
 	out := &APIError{Code: int(err.Code), Message: err.Message}
 	if err.Response != nil {
 		out.StatusCode = err.Response.StatusCode
+	}
+	if len(err.Errors) > 0 && string(err.Errors) != "null" && string(err.Errors) != "{}" {
+		out.Errors = string(err.Errors)
 	}
 	return out
 }

@@ -1,6 +1,7 @@
 package boost
 
 import (
+	"bytes"
 	"fmt"
 	"log"
 	"math"
@@ -86,7 +87,7 @@ func sendStonesPage(client dc.Client, e dc.InteractionEvent, newMessage bool, uu
 
 	if exists && (refresh || cache.expirationTimestamp.Before(time.Now())) {
 
-		s1, urls, tiles := DownloadCoopStatusStones(e.ChannelID(), cache.contractID, cache.coopID, cache.details, cache.soloName, cache.useBuffHistory, cache.eiID)
+		s1, urls, tiles, imageTableData := DownloadCoopStatusStonesWithTable(e.ChannelID(), cache.contractID, cache.coopID, cache.details, cache.soloName, cache.useBuffHistory, cache.eiID)
 		newCache := buildStonesCache(s1, urls, tiles)
 
 		newCache.private = cache.private
@@ -99,6 +100,8 @@ func sendStonesPage(client dc.Client, e dc.InteractionEvent, newMessage bool, uu
 		newCache.useBuffHistory = cache.useBuffHistory
 		newCache.page = cache.page
 		newCache.displayTiles = cache.displayTiles
+		newCache.imageTable = cache.imageTable
+		newCache.tableData = imageTableData
 		cache = newCache
 		stonesCacheMutex.Lock()
 		stonesCacheMap[cache.uuidStr] = newCache
@@ -157,6 +160,12 @@ func sendStonesPage(client dc.Client, e dc.InteractionEvent, newMessage bool, uu
 		}
 		cache.pages = int(math.Ceil(float64(len(cache.tiles)) / float64(itemsPerPage)))
 
+	} else if cache.imageTable && len(cache.tableData.cols) > 0 {
+		itemsPerPage = 60
+		if cache.page*itemsPerPage >= len(cache.tableData.rows) {
+			cache.page = 0
+		}
+		cache.pages = int(math.Ceil(float64(len(cache.tableData.rows)) / float64(itemsPerPage)))
 	} else {
 		itemsPerPage = 60
 		if cache.page*itemsPerPage >= len(cache.table) {
@@ -167,6 +176,7 @@ func sendStonesPage(client dc.Client, e dc.InteractionEvent, newMessage bool, uu
 
 	var field []dc.EmbedField
 	var embed []dc.Embed
+	var files []dc.File
 
 	page := cache.page
 
@@ -175,12 +185,34 @@ func sendStonesPage(client dc.Client, e dc.InteractionEvent, newMessage bool, uu
 	totalItems := len(cache.table)
 	if cache.displayTiles {
 		totalItems = len(cache.tiles)
+	} else if cache.imageTable && len(cache.tableData.cols) > 0 {
+		totalItems = len(cache.tableData.rows)
 	}
 	if end > totalItems {
 		end = totalItems
 	}
 
-	if !cache.displayTiles {
+	if !cache.displayTiles && cache.imageTable && len(cache.tableData.cols) > 0 {
+		imgBytes, err := RenderTableImage(cache.tableData.cols, cache.tableData.rows[start:end])
+		if err != nil {
+			log.Printf("Error rendering stones table image: %v", err)
+		} else if len(imgBytes) > 0 {
+			files = append(files, dc.File{
+				Name:        "stones_report.png",
+				ContentType: "image/png",
+				Reader:      bytes.NewReader(imgBytes),
+			})
+			desc, footerText := fitStonesEmbed("Stones Report", cache.header, strings.ReplaceAll(cache.footer, "⭐️", "√"), nil)
+			embed = []dc.Embed{{
+				Title:       "Stones Report",
+				Description: desc,
+				Image:       "attachment://stones_report.png",
+				Footer:      &dc.EmbedFooter{Text: footerText},
+			}}
+		}
+	}
+
+	if len(embed) == 0 && !cache.displayTiles {
 		var currentField strings.Builder
 		currentField.WriteString(cache.tableHeader)
 		for _, line := range cache.table[start:end] {
@@ -200,23 +232,25 @@ func sendStonesPage(client dc.Client, e dc.InteractionEvent, newMessage bool, uu
 				Value: currentField.String(),
 			})
 		}
+		desc, footerText := fitStonesEmbed("Stones Report", cache.header, strings.ReplaceAll(cache.footer, "⭐️", "√"), field)
 		embed = []dc.Embed{{
 			Title:       "Stones Report",
-			Description: cache.header,
+			Description: desc,
 			Fields:      field,
-			Footer:      &dc.EmbedFooter{Text: strings.ReplaceAll(cache.footer, "⭐️", "√")},
+			Footer:      &dc.EmbedFooter{Text: footerText},
 		}}
-	} else {
+	} else if len(embed) == 0 {
 
 		for i := start; i < end && i < len(cache.tiles); i++ {
 			field = append(field, cache.tiles[i])
 		}
 
+		desc, footerText := fitStonesEmbed("Stones Report", cache.header, strings.ReplaceAll(cache.footer, "√", "⭐️"), field)
 		embed = []dc.Embed{{
 			Title:       "Stones Report",
-			Description: cache.header,
+			Description: desc,
 			Fields:      field,
-			Footer:      &dc.EmbedFooter{Text: strings.ReplaceAll(cache.footer, "√", "⭐️")},
+			Footer:      &dc.EmbedFooter{Text: footerText},
 		}}
 
 	}
@@ -228,6 +262,7 @@ func sendStonesPage(client dc.Client, e dc.InteractionEvent, newMessage bool, uu
 	msg := dc.Message{
 		Components:   getStonesComponents(cache.uuidStr, page, cache.pages),
 		Embeds:       embed,
+		Files:        files,
 		ComponentsV1: true,
 	}
 
@@ -248,6 +283,67 @@ func sendStonesPage(client dc.Client, e dc.InteractionEvent, newMessage bool, uu
 	stonesCacheMutex.Lock()
 	stonesCacheMap[cache.uuidStr] = cache
 	stonesCacheMutex.Unlock()
+}
+
+// fitStonesEmbed ensures a stones embed stays within Discord's limits (description <= 4096,
+// footer <= 2048, total <= 6000 including any embed fields). When oversized, it drops the inline
+// SR Sandbox link first (without breaking markdown), then truncates the footer/description as needed.
+func fitStonesEmbed(title, header, footer string, fields []dc.EmbedField) (string, string) {
+	const (
+		maxDesc   = 4096
+		maxFooter = 2048
+		maxTotal  = 5800
+	)
+	fieldsLen := 0
+	for _, f := range fields {
+		fieldsLen += len(f.Name) + len(f.Value)
+	}
+	desc := header
+	if len(title)+len(desc)+len(footer)+fieldsLen <= maxTotal && len(desc) <= maxDesc && len(footer) <= maxFooter {
+		return desc, footer
+	}
+
+	if idx := strings.Index(desc, " | [**SR Sandbox**]("); idx >= 0 {
+		if nl := strings.Index(desc[idx:], "\n"); nl >= 0 {
+			desc = desc[:idx] + desc[idx+nl:]
+		} else {
+			desc = desc[:idx]
+		}
+	}
+
+	budget := maxTotal - len(title) - fieldsLen
+	if budget < 0 {
+		budget = 0
+	}
+	descLimit := min(maxDesc, budget)
+	if len(desc) > descLimit {
+		desc = truncateAtLineBoundary(desc, descLimit)
+	}
+
+	remaining := min(maxFooter, budget-len(desc))
+	if remaining < 0 {
+		remaining = 0
+	}
+	if len(footer) > remaining {
+		footer = truncateAtLineBoundary(footer, remaining)
+	}
+	return desc, footer
+}
+
+func truncateAtLineBoundary(s string, maxLen int) string {
+	if len(s) <= maxLen {
+		return s
+	}
+	const ellipsis = "\n..."
+	if maxLen <= len(ellipsis) {
+		return ""
+	}
+	limit := maxLen - len(ellipsis)
+	cut := strings.LastIndex(s[:limit], "\n")
+	if cut <= 0 {
+		cut = limit
+	}
+	return s[:cut] + ellipsis
 }
 
 // HandleStonesPage steps a page of cached stones data through the dc facade.
@@ -340,6 +436,8 @@ type stonesCache struct {
 	uuidStr             string
 	msgID               string
 	displayTiles        bool
+	imageTable          bool
+	tableData           stonesTableData
 	header              string
 	footer              string
 	tableHeader         string

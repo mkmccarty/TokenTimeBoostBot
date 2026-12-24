@@ -1,9 +1,12 @@
 package boost
 
 import (
+	"bytes"
+	"image/png"
 	"strings"
 	"testing"
 
+	"github.com/mkmccarty/TokenTimeBoostBot/src/dc"
 	"github.com/mkmccarty/TokenTimeBoostBot/src/dc/dctest"
 	"github.com/mkmccarty/TokenTimeBoostBot/src/ei"
 	"google.golang.org/protobuf/proto"
@@ -431,5 +434,121 @@ func TestHandleStonesPage_CloseClearsComponentsAndCache(t *testing.T) {
 	}
 	if !event.LastResponse.ComponentsV1 {
 		t.Errorf("expected Close response to set ComponentsV1=true")
+	}
+}
+
+func TestGetSlashStones_HasAsImageOption(t *testing.T) {
+	cmd := GetSlashStones("stones")
+	found := false
+	for _, opt := range cmd.Options {
+		if b, ok := opt.(dc.BoolOption); ok && b.Name == "as-image" {
+			found = true
+			if !strings.Contains(strings.ToLower(b.Description), "sticky") {
+				t.Errorf("expected as-image description to mention sticky, got %q", b.Description)
+			}
+			break
+		}
+	}
+	if !found {
+		t.Fatal("expected /stones command to expose as-image BoolOption")
+	}
+}
+
+func TestRenderCoopStatusStonesWithTable_ProducesPNG(t *testing.T) {
+	contractID := "test-stones-image-contract"
+	origContracts := ei.EggIncContractsAll
+	ei.EggIncContractsAll = map[string]ei.EggIncContract{
+		contractID: {
+			ID:             contractID,
+			ModifierSR:     1.0,
+			ModifierELR:    1.0,
+			ModifierHabCap: 1.0,
+			Grade:          make([]ei.ContractGrade, 6),
+		},
+	}
+	ei.EggIncContractsAll[contractID].Grade[ei.Contract_GRADE_AAA] = ei.ContractGrade{
+		LengthInSeconds: 86400,
+		TargetAmount:    []float64{1e12},
+	}
+	t.Cleanup(func() { ei.EggIncContractsAll = origContracts })
+
+	grade := ei.Contract_GRADE_AAA
+	name := "TestPlayer"
+	userID := "EI1234567890123456"
+	coopID := "test-coop"
+	coopStatus := &ei.ContractCoopStatusResponse{
+		ContractIdentifier: &contractID,
+		CoopIdentifier:     &coopID,
+		Grade:              &grade,
+		Contributors: []*ei.ContractCoopStatusResponse_ContributionInfo{
+			{
+				UserName: &name,
+				UserId:   &userID,
+				ProductionParams: &ei.FarmProductionParams{
+					FarmPopulation: proto.Float64(1e10),
+					FarmCapacity:   proto.Float64(1e10),
+					Elr:            proto.Float64(1e5),
+					Ihr:            proto.Float64(1e3),
+					Sr:             proto.Float64(1e12),
+				},
+			},
+		},
+	}
+
+	_, _, _, tableData := renderCoopStatusStonesWithTable("chan-test", contractID, coopStatus, false, "", false, "")
+	if len(tableData.cols) == 0 || len(tableData.rows) != 1 {
+		t.Fatalf("unexpected tableData: cols=%d rows=%d", len(tableData.cols), len(tableData.rows))
+	}
+	imgBytes, err := RenderTableImage(tableData.cols, tableData.rows)
+	if err != nil {
+		t.Fatalf("RenderTableImage failed: %v", err)
+	}
+	if _, err := png.Decode(bytes.NewReader(imgBytes)); err != nil {
+		t.Fatalf("failed to decode rendered stones PNG: %v", err)
+	}
+}
+
+func TestFitStonesEmbed(t *testing.T) {
+	// Small input stays untouched.
+	header := "Stones Report for AAA test/[**coop**](https://example.com) | [**SR Sandbox**](https://example.com/s)\nStart: now\n"
+	footer := "Legend line\n"
+	desc, fitFooter := fitStonesEmbed("Stones Report", header, footer, nil)
+	if desc != header || fitFooter != footer {
+		t.Fatalf("expected small embed to be untouched")
+	}
+
+	// Oversized SR Sandbox link gets dropped cleanly without breaking the rest of the header.
+	bigURL := strings.Repeat("A", 5000)
+	bigHeader := "Stones Report for AAA test/[**coop**](https://example.com) | [**SR Sandbox**](https://example.com/" + bigURL + ")\nStart: now\n"
+	desc, fitFooter = fitStonesEmbed("Stones Report", bigHeader, footer, nil)
+	if strings.Contains(desc, "SR Sandbox") {
+		t.Fatalf("expected SR Sandbox link to be dropped when oversized")
+	}
+	if !strings.Contains(desc, "Start: now") {
+		t.Fatalf("expected rest of header to be preserved, got %q", desc)
+	}
+	if len("Stones Report")+len(desc)+len(fitFooter) > 5800 {
+		t.Fatalf("expected total embed size <= 5800, got %d", len("Stones Report")+len(desc)+len(fitFooter))
+	}
+
+	// Oversized footer gets truncated cleanly at line boundary.
+	var fb strings.Builder
+	for range 200 {
+		fb.WriteString("**Player** Notes: something here\n")
+	}
+	_, fitFooter = fitStonesEmbed("Stones Report", "short header\n", fb.String(), nil)
+	if len(fitFooter) > 2048 {
+		t.Fatalf("expected footer <= 2048, got %d", len(fitFooter))
+	}
+	if !strings.HasSuffix(fitFooter, "\n...") {
+		t.Fatalf("expected truncated footer to end with ellipsis")
+	}
+
+	// Large embed fields reduce remaining budget for description/footer.
+	bigFields := []dc.EmbedField{{Name: "Player", Value: strings.Repeat("X", 5000)}}
+	desc, fitFooter = fitStonesEmbed("Stones Report", strings.Repeat("H", 900), strings.Repeat("F", 900), bigFields)
+	total := len("Stones Report") + len(desc) + len(fitFooter) + len(bigFields[0].Name) + len(bigFields[0].Value)
+	if total > 5800 {
+		t.Fatalf("expected total embed size including fields <= 5800, got %d", total)
 	}
 }

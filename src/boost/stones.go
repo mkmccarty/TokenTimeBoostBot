@@ -38,6 +38,10 @@ func GetSlashStones(cmd string) *dc.Command {
 			Description: "Show full details. Default is false. (sticky)",
 		},
 		dc.BoolOption{
+			Name:        "as-image",
+			Description: "Render table as an image instead of text. Default is false (sticky).",
+		},
+		dc.BoolOption{
 			Name:        "private-reply",
 			Description: "Respond privately. Default is false.",
 		},
@@ -96,11 +100,21 @@ func HandleStonesCommand(client dc.Client, e *dc.CommandEvent) {
 			ephemeral = true
 		}
 	}
+	tiledExplicit := false
 	if opt, ok := e.OptBool("tiled"); ok {
 		useTiles = opt
+		tiledExplicit = true
 		farmerstate.SetMiscSettingFlag(userID, "stone-tiled", useTiles)
 	} else {
 		useTiles = farmerstate.GetMiscSettingFlag(userID, "stone-tiled")
+	}
+	imageTable := farmerstate.GetMiscSettingFlag(userID, "as-image")
+	if opt, ok := e.OptBool("as-image"); ok {
+		imageTable = opt
+		farmerstate.SetMiscSettingFlag(userID, "as-image", imageTable)
+		if imageTable && !tiledExplicit {
+			useTiles = false
+		}
 	}
 
 	_ = e.Defer(ephemeral)
@@ -120,7 +134,7 @@ func HandleStonesCommand(client dc.Client, e *dc.CommandEvent) {
 	}
 
 	eiID := farmerstate.GetMiscSettingString(userID, "encrypted_ei_id")
-	s1, urls, tiles := DownloadCoopStatusStones(e.ChannelID(), contractID, coopID, details, soloName, useBuffHistory, eiID)
+	s1, urls, tiles, imageTableData := DownloadCoopStatusStonesWithTable(e.ChannelID(), contractID, coopID, details, soloName, useBuffHistory, eiID)
 
 	contract := FindContractByIDs(e.ChannelID(), contractID, coopID)
 	if contract != nil {
@@ -142,6 +156,8 @@ func HandleStonesCommand(client dc.Client, e *dc.CommandEvent) {
 		cache.private = privateReply
 		cache.useBuffHistory = useBuffHistory
 		cache.displayTiles = useTiles
+		cache.imageTable = imageTable
+		cache.tableData = imageTableData
 
 		stonesCacheMutex.Lock()
 		stonesCacheMap[cache.uuidStr] = cache
@@ -307,18 +323,42 @@ func applyIdealStoneMix(as *artifactSet, layingRate, shippingRate, everyoneDefle
 	return stoneBonusIncrease
 }
 
+func artifactIconName(prefix, abbrev string) string {
+	if abbrev == "" {
+		return ""
+	}
+	return prefix + abbrev
+}
+
+type stonesTableData struct {
+	cols []TableImageColumn
+	rows []TableImageRow
+}
+
 // DownloadCoopStatusStones will download the coop status for a given contract and coop ID
 func DownloadCoopStatusStones(channelID string, contractID string, coopID string, details bool, soloName string, useBuffHistory bool, eeidOverride string) (string, string, []dc.EmbedField) {
+	s, url, tiles, _ := DownloadCoopStatusStonesWithTable(channelID, contractID, coopID, details, soloName, useBuffHistory, eeidOverride)
+	return s, url, tiles
+}
+
+// DownloadCoopStatusStonesWithTable downloads coop status and returns both text/tile and structured image table data.
+func DownloadCoopStatusStonesWithTable(channelID string, contractID string, coopID string, details bool, soloName string, useBuffHistory bool, eeidOverride string) (string, string, []dc.EmbedField, stonesTableData) {
 	coopStatus, _, dataTimestampStr, err := ei.GetCoopStatus(contractID, coopID, eeidOverride)
 	if err != nil {
-		return err.Error(), "", nil
+		return err.Error(), "", nil, stonesTableData{}
 	}
-	return renderCoopStatusStones(channelID, contractID, coopStatus, details, soloName, useBuffHistory, dataTimestampStr)
+	return renderCoopStatusStonesWithTable(channelID, contractID, coopStatus, details, soloName, useBuffHistory, dataTimestampStr)
 }
 
 func renderCoopStatusStones(channelID string, contractID string, coopStatus *ei.ContractCoopStatusResponse, details bool, soloName string, useBuffHistory bool, dataTimestampStr string) (string, string, []dc.EmbedField) {
+	s, url, tiles, _ := renderCoopStatusStonesWithTable(channelID, contractID, coopStatus, details, soloName, useBuffHistory, dataTimestampStr)
+	return s, url, tiles
+}
+
+func renderCoopStatusStonesWithTable(channelID string, contractID string, coopStatus *ei.ContractCoopStatusResponse, details bool, soloName string, useBuffHistory bool, dataTimestampStr string) (string, string, []dc.EmbedField, stonesTableData) {
 	var builderURL strings.Builder
 	var field []dc.EmbedField
+	var imageRows []TableImageRow
 
 	var builder strings.Builder
 	eiContract, _ := ei.GetEggIncContract(contractID)
@@ -339,7 +379,7 @@ func renderCoopStatusStones(channelID string, contractID string, coopStatus *ei.
 
 	skipArtifact := false
 	if coopStatus.GetResponseStatus() != ei.ContractCoopStatusResponse_NO_ERROR {
-		return ei.ContractCoopStatusResponse_ResponseStatus_name[int32(coopStatus.GetResponseStatus())], "", nil
+		return ei.ContractCoopStatusResponse_ResponseStatus_name[int32(coopStatus.GetResponseStatus())], "", nil, stonesTableData{}
 	}
 
 	coopID := coopStatus.GetCoopIdentifier()
@@ -397,7 +437,7 @@ func renderCoopStatusStones(channelID string, contractID string, coopStatus *ei.
 	//alternateStr := ""
 
 	if coopStatus.GetGrade() == ei.Contract_GRADE_UNSET {
-		return "This isn't a V2 contract", "", field
+		return "This isn't a V2 contract", "", field, stonesTableData{}
 	}
 	grade := int(coopStatus.GetGrade())
 
@@ -1001,6 +1041,28 @@ func renderCoopStatusStones(channelID string, contractID string, coopStatus *ei.
 				//log.Print(d)
 				tableData = append(tableData, strings.Join(d, " "))
 			}
+			for i := 0; i <= as.stones; i++ {
+				stoneLayRate := layingRate * math.Pow(1.05, float64(i))
+				stoneShipRate := shippingRate * math.Pow(1.05, float64(as.stones-i))
+				if !privateFarm {
+					stoneLayRate *= (1 + (everyoneDeflectorPercent-as.deflector.percent)/100.0) * as.colleggBuffs.ELR
+					stoneShipRate *= as.colleggBuffs.SR
+				}
+				imageRows = append(imageRows, TableImageRow{
+					Cells: []TableImageCell{
+						{Text: ei.NormalizePlayerNameForDisplay(as.nameRaw)},
+						{Text: fmt.Sprintf("%d", i)},
+						{Text: fmt.Sprintf("%d", as.stones-i)},
+						{Text: fmt.Sprintf("%2.3f", stoneLayRate)},
+						{Text: fmt.Sprintf("%2.3f", stoneShipRate)},
+						{Text: as.deflector.abbrev, IconName: artifactIconName("defl_", as.deflector.abbrev)},
+						{Text: as.metronome.abbrev, IconName: artifactIconName("metr_", as.metronome.abbrev)},
+						{Text: as.compass.abbrev, IconName: artifactIconName("comp_", as.compass.abbrev)},
+						{Text: as.gusset.abbrev, IconName: artifactIconName("gusset_", as.gusset.abbrev)},
+						{Text: strings.Join(as.note, ",")},
+					},
+				})
+			}
 		} else {
 
 			lBestELR := fmt.Sprintf("%2.3f", as.bestLR)
@@ -1075,6 +1137,50 @@ func renderCoopStatusStones(channelID string, contractID string, coopStatus *ei.
 
 			tableData = append(tableData, strings.Join(statsLine, " "))
 
+			tColor := ""
+			if as.tachWant == tStones {
+				tColor = "green"
+			}
+			qColor := ""
+			if as.quantWant == qStones {
+				qColor = "green"
+			}
+			imgCells := []TableImageCell{
+				{Text: ei.NormalizePlayerNameForDisplay(as.nameRaw)},
+				{Text: displayT, Color: tColor},
+				{Text: displayQ, Color: qColor},
+			}
+			if details {
+				imgCells = append(imgCells,
+					TableImageCell{Text: lBestELR},
+					TableImageCell{Text: lBestSR},
+				)
+				if !skipArtifact {
+					imgCells = append(imgCells,
+						TableImageCell{Text: as.deflector.abbrev, IconName: artifactIconName("defl_", as.deflector.abbrev)},
+						TableImageCell{Text: as.metronome.abbrev, IconName: artifactIconName("metr_", as.metronome.abbrev)},
+						TableImageCell{Text: as.compass.abbrev, IconName: artifactIconName("comp_", as.compass.abbrev)},
+						TableImageCell{Text: as.gusset.abbrev, IconName: artifactIconName("gusset_", as.gusset.abbrev)},
+					)
+				}
+			} else {
+				bestStr := fmt.Sprintf("%2.3f", as.bestELR)
+				if as.bestELR < 1.0 {
+					bestStr = fmt.Sprintf("%2.2fT", as.bestELR*1000.0)
+				}
+				imgCells = append(imgCells, TableImageCell{Text: bestStr})
+			}
+			noteStr := notes
+			if len(as.collegg) > 0 {
+				if noteStr != "" {
+					noteStr = strings.Join(as.collegg, ",") + "," + noteStr
+				} else {
+					noteStr = strings.Join(as.collegg, ",")
+				}
+			}
+			imgCells = append(imgCells, TableImageCell{Text: noteStr})
+			imageRows = append(imageRows, TableImageRow{Cells: imgCells})
+
 			if !isDeparted {
 				url := bottools.GetStaabmiaLink(true, dimension, rate, int(everyoneDeflectorPercent), as.staabArtifacts, as.colleggBuffs.SR, as.colleggBuffs.ELR, as.colleggBuffs.Hab)
 				fmt.Fprintf(&builderURL, "🔗[%s](%s)\n", as.nameRaw, url)
@@ -1094,7 +1200,20 @@ func renderCoopStatusStones(channelID string, contractID string, coopStatus *ei.
 		}
 	}
 	// Now add headers since we know if we have all the columns
+	var imageCols []TableImageColumn
 	if soloName != "" {
+		imageCols = []TableImageColumn{
+			{Label: "NAME", Align: bottools.StringAlignLeft},
+			{Label: "T", IconName: "afx_tachyon_stone_4", Align: bottools.StringAlignCenter},
+			{Label: "Q", IconName: "afx_quantum_stone_4", Align: bottools.StringAlignCenter},
+			{Label: "LR", Align: bottools.StringAlignRight},
+			{Label: "SR", Align: bottools.StringAlignRight},
+			{Label: "DFL", Align: bottools.StringAlignCenter},
+			{Label: "MET", Align: bottools.StringAlignCenter},
+			{Label: "COM", Align: bottools.StringAlignCenter},
+			{Label: "GUS", Align: bottools.StringAlignCenter},
+			{Label: "📓", Align: bottools.StringAlignLeft},
+		}
 		headerStr := []string{
 			bottools.AlignString("Name", 12, bottools.StringAlignCenter),
 			bottools.AlignString("T", 3, bottools.StringAlignCenter),
@@ -1114,6 +1233,29 @@ func renderCoopStatusStones(channelID string, contractID string, coopStatus *ei.
 		}
 		tableHeader = strings.Join(headerStr, " ")
 	} else {
+		imageCols = []TableImageColumn{
+			{Label: "NAME", Align: bottools.StringAlignLeft},
+			{Label: "T", IconName: "afx_tachyon_stone_4", Align: bottools.StringAlignCenter},
+			{Label: "Q", IconName: "afx_quantum_stone_4", Align: bottools.StringAlignCenter},
+		}
+		if details {
+			imageCols = append(imageCols,
+				TableImageColumn{Label: "LR", Align: bottools.StringAlignRight},
+				TableImageColumn{Label: "SR", Align: bottools.StringAlignRight},
+			)
+			if !skipArtifact {
+				imageCols = append(imageCols,
+					TableImageColumn{Label: "DFL", Align: bottools.StringAlignCenter},
+					TableImageColumn{Label: "MET", Align: bottools.StringAlignCenter},
+					TableImageColumn{Label: "COM", Align: bottools.StringAlignCenter},
+					TableImageColumn{Label: "GUS", Align: bottools.StringAlignCenter},
+				)
+			}
+		} else {
+			imageCols = append(imageCols, TableImageColumn{Label: "ELR", Align: bottools.StringAlignRight})
+		}
+		imageCols = append(imageCols, TableImageColumn{Label: "📓", Align: bottools.StringAlignLeft})
+
 		headerStr := []string{
 			bottools.AlignString("Name", 12, bottools.StringAlignCenter),
 			bottools.AlignString("T", 3, bottools.StringAlignCenter),
@@ -1164,7 +1306,8 @@ func renderCoopStatusStones(channelID string, contractID string, coopStatus *ei.
 		CxpToggleOverride:             &cxpToggle,
 	})
 	sandboxURL := ""
-	if err == nil {
+	const maxStonesSandboxURLLen = 2000
+	if err == nil && len(generatedSandboxURL) <= maxStonesSandboxURLLen {
 		sandboxURL = generatedSandboxURL
 		fmt.Fprintf(&builder, "Stones Report for %s %s/[**%s**](%s) | [**SR Sandbox**](%s)\n", ei.GetBotEmojiMarkdown("contract_grade_"+ei.GetContractGradeString(grade)), contractID, coopID, fmt.Sprintf("%s/%s/%s", "https://eicoop-carpet.netlify.app", contractID, coopID), sandboxURL)
 	} else {
@@ -1280,7 +1423,7 @@ func renderCoopStatusStones(channelID string, contractID string, coopStatus *ei.
 		fmt.Fprintf(&builder, "Colleggtibles show when less than %s\n", strings.Join(colleggtibleStr, ", "))
 	}
 
-	return builder.String(), builderURL.String(), field
+	return builder.String(), builderURL.String(), field, stonesTableData{cols: imageCols, rows: imageRows}
 }
 
 // getDeflectorDropPerc will calculate the deflector drop percentage based on the players' ELR/SR ratio
