@@ -112,8 +112,9 @@ func HandleStonesCommand(client dc.Client, e *dc.CommandEvent) {
 	if opt, ok := e.OptBool("as-image"); ok {
 		imageTable = opt
 		farmerstate.SetMiscSettingFlag(userID, "as-image", imageTable)
-		if imageTable && !tiledExplicit {
+		if !tiledExplicit {
 			useTiles = false
+			farmerstate.SetMiscSettingFlag(userID, "stone-tiled", false)
 		}
 	}
 
@@ -238,6 +239,7 @@ type artifactSet struct {
 	colleggBuffs    ei.DimensionBuffs
 	fallbackCollegg bool
 	artifactSlots   []string // Name of artifacts in each slot
+	extraSlotCounts []int    // Stone slot counts for non-contract artifacts (e.g. 3=L, 2=E, 1=R)
 	permitLevel     uint32
 }
 
@@ -328,6 +330,38 @@ func artifactIconName(prefix, abbrev string) string {
 		return ""
 	}
 	return prefix + abbrev
+}
+
+func buildArtifactImageCells(as artifactSet) [4]TableImageCell {
+	extras := slices.Clone(as.extraSlotCounts)
+	sort.Sort(sort.Reverse(sort.IntSlice(extras)))
+	extraIdx := 0
+
+	makeCell := func(prefix, abbrev string) TableImageCell {
+		if abbrev != "" {
+			return TableImageCell{Text: abbrev, IconName: artifactIconName(prefix, abbrev)}
+		}
+		if extraIdx < len(extras) {
+			slots := extras[extraIdx]
+			extraIdx++
+			switch slots {
+			case 3:
+				return TableImageCell{Text: "L", IconName: "legendary"}
+			case 2:
+				return TableImageCell{Text: "E", IconName: "epic"}
+			case 1:
+				return TableImageCell{Text: "R", IconName: "rare"}
+			}
+		}
+		return TableImageCell{}
+	}
+
+	return [4]TableImageCell{
+		makeCell("defl_", as.deflector.abbrev),
+		makeCell("metr_", as.metronome.abbrev),
+		makeCell("comp_", as.compass.abbrev),
+		makeCell("gusset_", as.gusset.abbrev),
+	}
 }
 
 type stonesTableData struct {
@@ -671,9 +705,15 @@ func renderCoopStatusStonesWithTable(channelID string, contractID string, coopSt
 				as.staabArtifacts[i] = fmt.Sprintf("%s Gusset", strType)
 			case ei.ArtifactSpec_SHIP_IN_A_BOTTLE:
 				as.staabArtifacts[i] = fmt.Sprintf("%s SIAB", strType)
+				if numStones >= 1 && numStones <= 3 {
+					as.extraSlotCounts = append(as.extraSlotCounts, numStones)
+				}
 			case ei.ArtifactSpec_UNKNOWN:
 				as.staabArtifacts[i] = "Empty"
 			default:
+				if numStones >= 1 && numStones <= 3 {
+					as.extraSlotCounts = append(as.extraSlotCounts, numStones)
+				}
 				if numStones == 3 {
 					as.staabArtifacts[i] = "3 Slot"
 				} else {
@@ -1048,6 +1088,7 @@ func renderCoopStatusStonesWithTable(channelID string, contractID string, coopSt
 					stoneLayRate *= (1 + (everyoneDeflectorPercent-as.deflector.percent)/100.0) * as.colleggBuffs.ELR
 					stoneShipRate *= as.colleggBuffs.SR
 				}
+				artCells := buildArtifactImageCells(as)
 				imageRows = append(imageRows, TableImageRow{
 					Cells: []TableImageCell{
 						{Text: ei.NormalizePlayerNameForDisplay(as.nameRaw)},
@@ -1055,10 +1096,10 @@ func renderCoopStatusStonesWithTable(channelID string, contractID string, coopSt
 						{Text: fmt.Sprintf("%d", as.stones-i)},
 						{Text: fmt.Sprintf("%2.3f", stoneLayRate)},
 						{Text: fmt.Sprintf("%2.3f", stoneShipRate)},
-						{Text: as.deflector.abbrev, IconName: artifactIconName("defl_", as.deflector.abbrev)},
-						{Text: as.metronome.abbrev, IconName: artifactIconName("metr_", as.metronome.abbrev)},
-						{Text: as.compass.abbrev, IconName: artifactIconName("comp_", as.compass.abbrev)},
-						{Text: as.gusset.abbrev, IconName: artifactIconName("gusset_", as.gusset.abbrev)},
+						artCells[0],
+						artCells[1],
+						artCells[2],
+						artCells[3],
 						{Text: strings.Join(as.note, ",")},
 					},
 				})
@@ -1156,12 +1197,8 @@ func renderCoopStatusStonesWithTable(channelID string, contractID string, coopSt
 					TableImageCell{Text: lBestSR},
 				)
 				if !skipArtifact {
-					imgCells = append(imgCells,
-						TableImageCell{Text: as.deflector.abbrev, IconName: artifactIconName("defl_", as.deflector.abbrev)},
-						TableImageCell{Text: as.metronome.abbrev, IconName: artifactIconName("metr_", as.metronome.abbrev)},
-						TableImageCell{Text: as.compass.abbrev, IconName: artifactIconName("comp_", as.compass.abbrev)},
-						TableImageCell{Text: as.gusset.abbrev, IconName: artifactIconName("gusset_", as.gusset.abbrev)},
-					)
+					artCells := buildArtifactImageCells(as)
+					imgCells = append(imgCells, artCells[0], artCells[1], artCells[2], artCells[3])
 				}
 			} else {
 				bestStr := fmt.Sprintf("%2.3f", as.bestELR)

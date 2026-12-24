@@ -2231,7 +2231,7 @@ func srDrawString(img *image.RGBA, lf srLoadedFont, fallback font.Face, str stri
 		cluster := it.Value()
 		if emojiImg := LoadEmojiImage(cluster); emojiImg != nil {
 			dstRect := image.Rect(curX, emojiTopY, curX+emojiSize, emojiTopY+emojiSize)
-			xdraw.BiLinear.Scale(img, dstRect, emojiImg, emojiImg.Bounds(), xdraw.Over, nil)
+			xdraw.CatmullRom.Scale(img, dstRect, emojiImg, emojiImg.Bounds(), xdraw.Over, nil)
 			curX += emojiAdv
 			continue
 		}

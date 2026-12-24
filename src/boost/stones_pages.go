@@ -35,6 +35,10 @@ func buildStonesCache(s string, url string, tiles []dc.EmbedField) stonesCache {
 // It still takes a raw session because the boost list redraw is not on the
 // facade yet.
 func sendStonesPage(client dc.Client, e dc.InteractionEvent, newMessage bool, uuidStr string, refresh bool, links bool, toggle bool) {
+	sendStonesPageMode(client, e, newMessage, uuidStr, refresh, links, toggle, "")
+}
+
+func sendStonesPageMode(client dc.Client, e dc.InteractionEvent, newMessage bool, uuidStr string, refresh bool, links bool, toggle bool, mode string) {
 	stonesCacheMutex.Lock()
 	cache, exists := stonesCacheMap[uuidStr]
 	stonesCacheMutex.Unlock()
@@ -101,6 +105,7 @@ func sendStonesPage(client dc.Client, e dc.InteractionEvent, newMessage bool, uu
 		newCache.page = cache.page
 		newCache.displayTiles = cache.displayTiles
 		newCache.imageTable = cache.imageTable
+		newCache.sentV2 = cache.sentV2
 		newCache.tableData = imageTableData
 		cache = newCache
 		stonesCacheMutex.Lock()
@@ -136,8 +141,41 @@ func sendStonesPage(client dc.Client, e dc.InteractionEvent, newMessage bool, uu
 		return
 	}
 
-	if toggle {
-		cache.displayTiles = !cache.displayTiles
+	if mode != "" {
+		switch mode {
+		case "image":
+			if len(cache.tableData.cols) > 0 {
+				cache.displayTiles = false
+				cache.imageTable = true
+			} else {
+				cache.displayTiles = false
+				cache.imageTable = false
+			}
+		case "table":
+			cache.displayTiles = false
+			cache.imageTable = false
+		case "tile":
+			cache.displayTiles = true
+			cache.imageTable = false
+		}
+		toggle = true
+		stonesCacheMutex.Lock()
+		stonesCacheMap[cache.uuidStr] = cache
+		stonesCacheMutex.Unlock()
+	} else if toggle {
+		switch {
+		case !cache.displayTiles && cache.imageTable:
+			// Image -> Table
+			cache.imageTable = false
+			cache.displayTiles = false
+		case !cache.displayTiles && !cache.imageTable:
+			// Table -> Tile
+			cache.displayTiles = true
+		default:
+			// Tile -> Image (or Table if no image table data is available)
+			cache.displayTiles = false
+			cache.imageTable = len(cache.tableData.cols) > 0
+		}
 		stonesCacheMutex.Lock()
 		stonesCacheMap[cache.uuidStr] = cache
 		stonesCacheMutex.Unlock()
@@ -174,9 +212,8 @@ func sendStonesPage(client dc.Client, e dc.InteractionEvent, newMessage bool, uu
 		cache.pages = int(math.Ceil(float64(len(cache.table)) / float64(itemsPerPage)))
 	}
 
-	var field []dc.EmbedField
-	var embed []dc.Embed
 	var files []dc.File
+	var v2Components []dc.LayoutComponent
 
 	page := cache.page
 
@@ -192,6 +229,8 @@ func sendStonesPage(client dc.Client, e dc.InteractionEvent, newMessage bool, uu
 		end = totalItems
 	}
 
+	const maxV2Total = 3800
+
 	if !cache.displayTiles && cache.imageTable && len(cache.tableData.cols) > 0 {
 		imgBytes, err := RenderTableImage(cache.tableData.cols, cache.tableData.rows[start:end])
 		if err != nil {
@@ -202,68 +241,77 @@ func sendStonesPage(client dc.Client, e dc.InteractionEvent, newMessage bool, uu
 				ContentType: "image/png",
 				Reader:      bytes.NewReader(imgBytes),
 			})
-			desc, footerText := fitStonesEmbed("Stones Report", cache.header, strings.ReplaceAll(cache.footer, "⭐️", "√"), nil)
-			embed = []dc.Embed{{
-				Title:       "Stones Report",
-				Description: desc,
-				Image:       "attachment://stones_report.png",
-				Footer:      &dc.EmbedFooter{Text: footerText},
-			}}
-		}
-	}
-
-	if len(embed) == 0 && !cache.displayTiles {
-		var currentField strings.Builder
-		currentField.WriteString(cache.tableHeader)
-		for _, line := range cache.table[start:end] {
-			if currentField.Len()+len(line)+1 > 950 { // +1 for the newline character
-				field = append(field, dc.EmbedField{
-					Name:  "",
-					Value: currentField.String(),
-				})
-				currentField.Reset()
+			desc, footerText := fitStonesText(cache.header, strings.ReplaceAll(cache.footer, "⭐️", "√"), maxV2Total)
+			if strings.TrimSpace(desc) != "" {
+				v2Components = append(v2Components, dc.TextDisplay{Content: desc})
 			}
-			currentField.WriteString(line)
-			currentField.WriteString("\n")
-		}
-		if currentField.Len() > 0 {
-			field = append(field, dc.EmbedField{
-				Name:  "",
-				Value: currentField.String(),
+			v2Components = append(v2Components, dc.MediaGallery{
+				Items: []dc.MediaItem{{URL: "attachment://stones_report.png"}},
 			})
+			if strings.TrimSpace(footerText) != "" {
+				v2Components = append(v2Components, dc.TextDisplay{Content: footerText})
+			}
 		}
-		desc, footerText := fitStonesEmbed("Stones Report", cache.header, strings.ReplaceAll(cache.footer, "⭐️", "√"), field)
-		embed = []dc.Embed{{
-			Title:       "Stones Report",
-			Description: desc,
-			Fields:      field,
-			Footer:      &dc.EmbedFooter{Text: footerText},
-		}}
-	} else if len(embed) == 0 {
-
-		for i := start; i < end && i < len(cache.tiles); i++ {
-			field = append(field, cache.tiles[i])
-		}
-
-		desc, footerText := fitStonesEmbed("Stones Report", cache.header, strings.ReplaceAll(cache.footer, "√", "⭐️"), field)
-		embed = []dc.Embed{{
-			Title:       "Stones Report",
-			Description: desc,
-			Fields:      field,
-			Footer:      &dc.EmbedFooter{Text: footerText},
-		}}
-
 	}
 
+	if len(v2Components) == 0 && !cache.displayTiles {
+		var body strings.Builder
+		body.WriteString(cache.tableHeader)
+		for _, line := range cache.table[start:end] {
+			body.WriteString(line)
+			body.WriteByte('\n')
+		}
+		bodyText := body.String()
+		bodyLimit := maxV2Total - 400
+		if len(bodyText) > bodyLimit {
+			bodyText = truncateAtLineBoundary(bodyText, bodyLimit)
+		}
+		desc, footerText := fitStonesText(cache.header, strings.ReplaceAll(cache.footer, "⭐️", "√"), maxV2Total-len(bodyText))
+		if strings.TrimSpace(desc) != "" {
+			v2Components = append(v2Components, dc.TextDisplay{Content: desc})
+		}
+		if strings.TrimSpace(bodyText) != "" {
+			v2Components = append(v2Components, dc.TextDisplay{Content: bodyText})
+		}
+		if strings.TrimSpace(footerText) != "" {
+			v2Components = append(v2Components, dc.TextDisplay{Content: footerText})
+		}
+	} else if len(v2Components) == 0 {
+		var tileText strings.Builder
+		for i := start; i < end && i < len(cache.tiles); i++ {
+			t := cache.tiles[i]
+			entry := fmt.Sprintf("**%s**\n%s\n", t.Name, t.Value)
+			if tileText.Len()+len(entry) > maxV2Total-400 && tileText.Len() > 0 {
+				break
+			}
+			tileText.WriteString(entry)
+		}
+		bodyText := tileText.String()
+		desc, footerText := fitStonesText(cache.header, strings.ReplaceAll(cache.footer, "√", "⭐️"), maxV2Total-len(bodyText))
+		if strings.TrimSpace(desc) != "" {
+			v2Components = append(v2Components, dc.TextDisplay{Content: desc})
+		}
+		if strings.TrimSpace(bodyText) != "" {
+			v2Components = append(v2Components, dc.TextDisplay{Content: bodyText})
+		}
+		if strings.TrimSpace(footerText) != "" {
+			v2Components = append(v2Components, dc.TextDisplay{Content: footerText})
+		}
+	}
+
+	cache.sentV2 = true
 	cache.page = page + 1
 
-	// Content sits beside an ActionRow and embeds here, which is the legacy
-	// component model.
+	currentMode := "table"
+	if cache.displayTiles {
+		currentMode = "tile"
+	} else if cache.imageTable && len(cache.tableData.cols) > 0 {
+		currentMode = "image"
+	}
+	v2Components = append(v2Components, getStonesComponents(cache.uuidStr, page, cache.pages, currentMode, len(cache.tableData.cols) > 0)...)
 	msg := dc.Message{
-		Components:   getStonesComponents(cache.uuidStr, page, cache.pages),
-		Embeds:       embed,
-		Files:        files,
-		ComponentsV1: true,
+		Components: v2Components,
+		Files:      files,
 	}
 
 	if newMessage {
@@ -346,6 +394,32 @@ func truncateAtLineBoundary(s string, maxLen int) string {
 	return s[:cut] + ellipsis
 }
 
+// fitStonesText ensures header + footer fit within maxTotal (e.g. 3800 for Components V2).
+func fitStonesText(header, footer string, maxTotal int) (string, string) {
+	desc := header
+	if len(desc)+len(footer) <= maxTotal {
+		return desc, footer
+	}
+	if idx := strings.Index(desc, " | [**SR Sandbox**]("); idx >= 0 {
+		if nl := strings.Index(desc[idx:], "\n"); nl >= 0 {
+			desc = desc[:idx] + desc[idx+nl:]
+		} else {
+			desc = desc[:idx]
+		}
+	}
+	if len(desc) > maxTotal {
+		desc = truncateAtLineBoundary(desc, maxTotal)
+	}
+	remaining := maxTotal - len(desc)
+	if remaining < 0 {
+		remaining = 0
+	}
+	if len(footer) > remaining {
+		footer = truncateAtLineBoundary(footer, remaining)
+	}
+	return desc, footer
+}
+
 // HandleStonesPage steps a page of cached stones data through the dc facade.
 //
 // It still takes a raw session because sendStonesPage can trigger a boost list
@@ -359,14 +433,20 @@ func HandleStonesPage(client dc.Client, e *dc.ComponentEvent) {
 
 	if len(reaction) == 3 && reaction[2] == "close" {
 		stonesCacheMutex.Lock()
+		closedCache := stonesCacheMap[reaction[1]]
 		delete(stonesCacheMap, reaction[1])
 		stonesCacheMutex.Unlock()
 
-		if err := e.Update(dc.Message{
-			Content:         e.MessageContent(),
-			ComponentsV1:    true,
+		updateMsg := dc.Message{
 			ClearComponents: true,
-		}); err != nil {
+		}
+		if closedCache.sentV2 {
+			updateMsg.Components = []dc.LayoutComponent{dc.TextDisplay{Content: "Stones Report closed."}}
+		} else {
+			updateMsg.Content = e.MessageContent()
+			updateMsg.ComponentsV1 = true
+		}
+		if err := e.Update(updateMsg); err != nil {
 			log.Println(err)
 		}
 		return
@@ -386,12 +466,16 @@ func HandleStonesPage(client dc.Client, e *dc.ComponentEvent) {
 	if len(reaction) == 3 && reaction[2] == "toggle" {
 		toggle = true
 	}
+	mode := ""
+	if len(reaction) == 4 && reaction[2] == "mode" {
+		mode = reaction[3]
+	}
 
-	sendStonesPage(client, e, false, reaction[1], refresh, links, toggle)
+	sendStonesPageMode(client, e, false, reaction[1], refresh, links, toggle, mode)
 }
 
-// getStonesComponents returns the components for the token value
-func getStonesComponents(name string, page int, pageEnd int) []dc.LayoutComponent {
+// getStonesComponents returns the action row buttons for the stones report.
+func getStonesComponents(name string, page int, pageEnd int, currentMode string, hasImage bool) []dc.LayoutComponent {
 	var buttons []dc.InteractiveComponent
 
 	if pageEnd > 1 {
@@ -408,12 +492,27 @@ func getStonesComponents(name string, page int, pageEnd int) []dc.LayoutComponen
 			CustomID: fmt.Sprintf("fd_stones#%s#refresh", name),
 		})
 
-	buttons = append(buttons,
-		dc.Button{
-			Label:    "Tile/Table",
+	if currentMode != "image" && hasImage {
+		buttons = append(buttons, dc.Button{
+			Label:    "Image",
 			Style:    dc.ButtonSecondary,
-			CustomID: fmt.Sprintf("fd_stones#%s#toggle", name),
+			CustomID: fmt.Sprintf("fd_stones#%s#mode#image", name),
 		})
+	}
+	if currentMode != "table" {
+		buttons = append(buttons, dc.Button{
+			Label:    "Table",
+			Style:    dc.ButtonSecondary,
+			CustomID: fmt.Sprintf("fd_stones#%s#mode#table", name),
+		})
+	}
+	if currentMode != "tile" {
+		buttons = append(buttons, dc.Button{
+			Label:    "Tile",
+			Style:    dc.ButtonSecondary,
+			CustomID: fmt.Sprintf("fd_stones#%s#mode#tile", name),
+		})
+	}
 	/*
 		buttons = append(buttons,
 			dc.Button{
@@ -437,6 +536,7 @@ type stonesCache struct {
 	msgID               string
 	displayTiles        bool
 	imageTable          bool
+	sentV2              bool
 	tableData           stonesTableData
 	header              string
 	footer              string

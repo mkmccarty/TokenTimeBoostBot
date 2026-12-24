@@ -274,7 +274,7 @@ func LoadLocalEmojiIcon(name string) image.Image {
 	}
 
 	// Fallback: fetch from Discord CDN using the bot's registered emoji ID.
-	if rawURL := ei.GetBotEmojiURL(name, 64); rawURL != "" {
+	if rawURL := ei.GetBotEmojiURL(name, 128); rawURL != "" {
 		pngURL := strings.Replace(rawURL, ".webp?", ".png?", 1)
 		pngURL = strings.Replace(pngURL, ".gif?", ".png?", 1)
 		img, status := fetchEmojiFromURL(pngURL)
