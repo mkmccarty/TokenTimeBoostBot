@@ -94,7 +94,6 @@ const slashSpeedrun string = "speedrun"
 const slashCoopETA string = "coopeta"
 const slashLaunchHelper string = "launch-helper"
 const slashLaunchPlanner string = "launch-planner"
-const slashEventHelper string = "events"
 
 // const slashTokenRemove string = "token-remove"
 const slashTokenEdit string = "token-edit"
@@ -553,9 +552,9 @@ func setupCommands() {
 			Autocomplete: launch.HandleLaunchPlannerAutocomplete,
 		},
 		{
-			AppCmd:   events.SlashEventHelperCommand(slashEventHelper),
+			AppCmd:   watch.GetSlashEventCommand(slashEvent),
 			Category: CmdCategoryGlobal,
-			Handler:  events.HandleEventHelperCommand,
+			Handler:  watch.HandleEvent,
 		},
 		{
 			AppCmd:       boost.GetSlashRerunEvalCommand(slashRerunEval),
@@ -942,11 +941,6 @@ func setupCommands() {
 		AppCmd:   watch.GetSlashServerWatchCommand(slashServerWatch),
 		Category: CmdCategoryAdmin,
 		Handler:  func(e *dc.CommandEvent) { watch.HandleServerWatch(botClient(), e) },
-	})
-	commandRegistry = append(commandRegistry, CommandDef{
-		AppCmd:   watch.GetSlashEventCommand(slashEvent),
-		Category: CmdCategoryStandard,
-		Handler:  watch.HandleEvent,
 	})
 
 	for _, def := range commandRegistry {

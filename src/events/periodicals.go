@@ -281,6 +281,7 @@ func GetPeriodicalsFromAPI(client dc.Client) bool {
 	}
 
 	if newEvents {
+		ei.AddEventHistory(currentEggIncEvents)
 		ei.SortAndSwapEvents(localEventMap, currentEggIncEvents)
 	}
 

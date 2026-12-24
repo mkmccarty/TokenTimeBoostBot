@@ -1,6 +1,8 @@
 package watch
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -8,9 +10,9 @@ import (
 	"github.com/mkmccarty/TokenTimeBoostBot/src/ei"
 )
 
-func newEventCommandEvent(t *testing.T) *dc.CommandEvent {
+func newEventSubcommandEvent(t *testing.T, subcommand, optionsJSON string) *dc.CommandEvent {
 	t.Helper()
-	payload := `{
+	payload := fmt.Sprintf(`{
 		"id": "1",
 		"application_id": "2",
 		"type": 2,
@@ -22,9 +24,14 @@ func newEventCommandEvent(t *testing.T) *dc.CommandEvent {
 		"data": {
 			"id": "5",
 			"name": "event",
-			"type": 1
+			"type": 1,
+			"options": [{
+				"name": %q,
+				"type": 1,
+				"options": [%s]
+			}]
 		}
-	}`
+	}`, subcommand, optionsJSON)
 	ev, err := dc.NewCommandEventFromPayload([]byte(payload))
 	if err != nil {
 		t.Fatalf("NewCommandEventFromPayload failed: %v", err)
@@ -43,28 +50,102 @@ func TestGetSlashEventCommand(t *testing.T) {
 	if cmd.Description == "" {
 		t.Fatal("expected non-empty description")
 	}
+
+	subs := make(map[string]dc.SubCommand, len(cmd.Options))
+	for _, opt := range cmd.Options {
+		sub, ok := opt.(dc.SubCommand)
+		if !ok {
+			t.Fatalf("expected SubCommand option, got %T", opt)
+		}
+		subs[sub.Name] = sub
+	}
+	for _, want := range []string{"today", "last-occurrence", "history"} {
+		if _, ok := subs[want]; !ok {
+			t.Fatalf("missing subcommand %q", want)
+		}
+	}
 }
 
-func TestHandleEvent(t *testing.T) {
+func TestParseEventHistoryDate(t *testing.T) {
+	tests := []struct {
+		input   string
+		want    string
+		wantErr bool
+	}{
+		{input: "2026-07-14", want: "2026-07-14"},
+		{input: "Egg Day 2026", want: "2026-07-14"},
+		{input: "Egg Day 25", want: "2025-07-14"},
+		{input: "eggday 24", want: "2024-07-14"},
+		{input: "New Year's Day 2026", want: "2026-01-01"},
+		{input: "new years 25", want: "2025-01-01"},
+		{input: "Christmas 25", want: "2025-12-25"},
+		{input: "Xmas 2024", want: "2024-12-25"},
+		{input: "Halloween 2026", want: "2026-10-31"},
+		{input: "Valentine's Day 26", want: "2026-02-14"},
+		{input: "St. Patrick's Day 2025", want: "2025-03-17"},
+		{input: "Independence Day 25", want: "2025-07-04"},
+		{input: "4th of July 2026", want: "2026-07-04"},
+		{input: "Easter 2025", want: "2025-04-20"},
+		{input: "Easter 26", want: "2026-04-05"},
+		{input: "Good Friday 2025", want: "2025-04-18"},
+		{input: "Thanksgiving 2025", want: "2025-11-27"},
+		{input: "Thanksgiving 26", want: "2026-11-26"},
+		{input: "Black Friday 2025", want: "2025-11-28"},
+		{input: "Memorial Day 2025", want: "2025-05-26"},
+		{input: "Labor Day 2025", want: "2025-09-01"},
+		{input: "Mother's Day 2025", want: "2025-05-11"},
+		{input: "Father's Day 2025", want: "2025-06-15"},
+		{input: "not a date", wantErr: true},
+		{input: "Unknown Holiday 2026", wantErr: true},
+		{input: "", wantErr: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.input, func(t *testing.T) {
+			got, label, err := parseEventHistoryDate(tc.input)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("expected error for %q, got %v (%s)", tc.input, got, label)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error for %q: %v", tc.input, err)
+			}
+			if got.Format("2006-01-02") != tc.want {
+				t.Fatalf("parseEventHistoryDate(%q) = %s, want %s", tc.input, got.Format("2006-01-02"), tc.want)
+			}
+		})
+	}
+}
+
+func TestHandleEventSubcommands(t *testing.T) {
 	ei.EventMutex.Lock()
 	origEvents := ei.EggIncEvents
+	origHistory := ei.EventHistory
+	origLast := ei.LastEvent
 	ei.EggIncEvents = nil
+	ei.EventHistory = nil
+	ei.LastEvent = nil
 	ei.EventMutex.Unlock()
 	t.Cleanup(func() {
 		ei.EventMutex.Lock()
 		ei.EggIncEvents = origEvents
+		ei.EventHistory = origHistory
+		ei.LastEvent = origLast
 		ei.EventMutex.Unlock()
 	})
 
-	// Test empty events
-	evEmpty := newEventCommandEvent(t)
+	// today: empty events
+	evEmpty := newEventSubcommandEvent(t, "today", "")
 	HandleEvent(evEmpty)
 	if len(evEmpty.Followups) != 1 || evEmpty.Followups[0].Content != "No active events found." {
 		t.Fatalf("unexpected followups for empty events: %+v", evEmpty.Followups)
 	}
 
-	// Test active events
-	now := time.Now()
+	// today: active events
+	now := time.Now().UTC()
+	eggDay25 := time.Date(2025, time.July, 14, 16, 0, 0, 0, time.UTC)
 	ei.EventMutex.Lock()
 	ei.EggIncEvents = []ei.EggEvent{
 		{
@@ -77,14 +158,83 @@ func TestHandleEvent(t *testing.T) {
 			EndTime:    now.Add(24 * time.Hour),
 		},
 	}
+	ei.LastEvent = []ei.EggEvent{
+		{
+			ID:         "test-last-1",
+			EventType:  "prestige-boost",
+			Message:    "2x Prestige!",
+			Multiplier: 2.0,
+			Ultra:      false,
+			StartTime:  eggDay25,
+			EndTime:    eggDay25.Add(24 * time.Hour),
+		},
+	}
+	ei.EventHistory = []ei.EggEvent{
+		{
+			ID:         "eggday-2025-prestige",
+			EventType:  "prestige-boost",
+			Message:    "9x Prestige!",
+			Multiplier: 9.0,
+			Ultra:      false,
+			StartTime:  eggDay25,
+			EndTime:    eggDay25.Add(24 * time.Hour),
+		},
+		{
+			ID:         "other-day-event",
+			EventType:  "crafting-sale",
+			Message:    "30% Off Crafting!",
+			Multiplier: 0.7,
+			Ultra:      false,
+			StartTime:  eggDay25.AddDate(0, 0, -1),
+			EndTime:    eggDay25,
+		},
+	}
 	ei.EventMutex.Unlock()
 
-	evActive := newEventCommandEvent(t)
+	evActive := newEventSubcommandEvent(t, "today", "")
 	HandleEvent(evActive)
-	if len(evActive.Followups) != 1 {
-		t.Fatalf("expected 1 followup, got %d", len(evActive.Followups))
+	if len(evActive.Followups) != 1 || len(evActive.Followups[0].Components) == 0 {
+		t.Fatalf("expected event components for today, got %+v", evActive.Followups)
 	}
-	if len(evActive.Followups[0].Components) == 0 {
-		t.Fatal("expected event components in followup message")
+
+	// last-occurrence
+	evLast := newEventSubcommandEvent(t, "last-occurrence", `{"name":"ultra","type":5,"value":false},{"name":"private","type":5,"value":false}`)
+	HandleEvent(evLast)
+	if len(evLast.Followups) != 1 {
+		t.Fatalf("expected 1 followup for last-occurrence, got %d", len(evLast.Followups))
+	}
+	if !strings.Contains(evLast.Followups[0].Content, "2x Earnings Boost!") {
+		t.Fatalf("expected current event in last-occurrence content, got %q", evLast.Followups[0].Content)
+	}
+	if len(evLast.Followups[0].Embeds) == 0 || !strings.Contains(evLast.Followups[0].Embeds[0].Fields[0].Value, "2x Prestige!") {
+		t.Fatalf("expected last event in embed field, got %+v", evLast.Followups[0].Embeds)
+	}
+
+	// history: holiday with 2-digit year
+	evHist := newEventSubcommandEvent(t, "history", `{"name":"date","type":3,"value":"Egg Day 25"}`)
+	HandleEvent(evHist)
+	if len(evHist.Followups) != 1 || len(evHist.Followups[0].Components) == 0 {
+		t.Fatalf("expected event components for Egg Day 25, got %+v", evHist.Followups)
+	}
+
+	// history: date before 2020-01-01
+	evOld := newEventSubcommandEvent(t, "history", `{"name":"date","type":3,"value":"2019-12-31"}`)
+	HandleEvent(evOld)
+	if evOld.LastResponse == nil || !evOld.LastResponse.Ephemeral || !strings.Contains(evOld.LastResponse.Content, "2020-01-01") {
+		t.Fatalf("expected ephemeral minimum date response for 2019-12-31, got %+v", evOld.LastResponse)
+	}
+
+	// history: no events on that day
+	evNone := newEventSubcommandEvent(t, "history", `{"name":"date","type":3,"value":"2020-01-01"}`)
+	HandleEvent(evNone)
+	if len(evNone.Followups) != 1 || !strings.Contains(evNone.Followups[0].Content, "No events found") {
+		t.Fatalf("expected no events message, got %+v", evNone.Followups)
+	}
+
+	// history: invalid date
+	evBad := newEventSubcommandEvent(t, "history", `{"name":"date","type":3,"value":"gibberish"}`)
+	HandleEvent(evBad)
+	if evBad.LastResponse == nil || !evBad.LastResponse.Ephemeral {
+		t.Fatalf("expected ephemeral error response for invalid date, got %+v", evBad.LastResponse)
 	}
 }

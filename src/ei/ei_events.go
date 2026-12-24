@@ -2,6 +2,7 @@ package ei
 
 import (
 	jsonv2 "encoding/json/v2"
+	"fmt"
 	"log"
 	"math"
 	"os"
@@ -57,6 +58,11 @@ var LastMissionEvent []EggEvent
 // LastEvent holds the most recent event of each type
 var LastEvent []EggEvent
 
+// EventHistory holds all known historical and current events, sorted oldest first
+var EventHistory []EggEvent
+
+var legacyEventHistory []EggEvent
+
 // AllEventMap holds all events by type
 var AllEventMap map[string]EggEvent
 
@@ -87,6 +93,7 @@ func LoadEventData(filename string) {
 	// allEventMap is a map of event types
 	allEventMap := make(map[string]EggEvent)
 	var currentEggIncEvents []EggEvent
+	history := make([]EggEvent, 0, len(EggIncEventsLoaded))
 
 	for _, e := range EggIncEventsLoaded {
 		endTimestampRaw := int64(math.Round(e.EndTimestamp))
@@ -94,6 +101,8 @@ func LoadEventData(filename string) {
 
 		StartTimestampRaw := int64(math.Round(e.StartTimestamp))
 		e.StartTime = time.Unix(StartTimestampRaw, 0)
+
+		history = append(history, e)
 
 		if e.StartTime.Before(time.Now().UTC()) && e.EndTime.After(time.Now().UTC()) {
 			currentEggIncEvents = append(currentEggIncEvents, e)
@@ -107,7 +116,91 @@ func LoadEventData(filename string) {
 		allEventMap[name] = e
 
 	}
+	sort.Slice(history, func(i, j int) bool {
+		return history[i].StartTime.Before(history[j].StartTime)
+	})
+	EventMutex.Lock()
+	EventHistory = mergeEventHistoryLocked(history, legacyEventHistory)
+	EventMutex.Unlock()
 	SortAndSwapEvents(allEventMap, currentEggIncEvents)
+}
+
+// LoadLegacyEventData loads pre-2021/legacy event history from legacy_events.json
+// and merges it into EventHistory without duplicating events already present.
+func LoadLegacyEventData(filename string) {
+	var loaded []EggEvent
+	file, err := os.Open(filename)
+	if err != nil {
+		log.Printf("Failed to open legacy event data %s: %v", filename, err)
+		return
+	}
+	defer func() {
+		if err := file.Close(); err != nil {
+			log.Printf("Failed to close: %v", err)
+		}
+	}()
+	if err := jsonv2.UnmarshalRead(file, &loaded); err != nil {
+		log.Printf("Failed to parse legacy event data %s: %v", filename, err)
+		return
+	}
+
+	legacy := make([]EggEvent, 0, len(loaded))
+	for _, e := range loaded {
+		endTimestampRaw := int64(math.Round(e.EndTimestamp))
+		startTimestampRaw := int64(math.Round(e.StartTimestamp))
+		e.EndTime = time.Unix(endTimestampRaw, 0)
+		e.StartTime = time.Unix(startTimestampRaw, 0)
+		if e.ID == "" {
+			e.ID = fmt.Sprintf("legacy-%s-%d", e.EventType, startTimestampRaw)
+		}
+		legacy = append(legacy, e)
+	}
+
+	EventMutex.Lock()
+	legacyEventHistory = legacy
+	EventHistory = mergeEventHistoryLocked(EventHistory, legacyEventHistory)
+	EventMutex.Unlock()
+}
+
+func eventHistoryDayKey(ev EggEvent) string {
+	return fmt.Sprintf("%s|%t|%s", ev.EventType, ev.Ultra, ev.StartTime.UTC().Format("2006-01-02"))
+}
+
+// mergeEventHistoryLocked merges primary and legacy events, keeping primary entries
+// when both sources cover the same event type/ultra flag on the same UTC start date.
+func mergeEventHistoryLocked(primary, legacy []EggEvent) []EggEvent {
+	seenID := make(map[string]bool, len(primary)+len(legacy))
+	seenKey := make(map[string]bool, len(primary)+len(legacy))
+	merged := make([]EggEvent, 0, len(primary)+len(legacy))
+
+	for _, ev := range primary {
+		if ev.ID != "" {
+			if seenID[ev.ID] {
+				continue
+			}
+			seenID[ev.ID] = true
+		}
+		seenKey[eventHistoryDayKey(ev)] = true
+		merged = append(merged, ev)
+	}
+	for _, ev := range legacy {
+		if ev.ID != "" && seenID[ev.ID] {
+			continue
+		}
+		if seenKey[eventHistoryDayKey(ev)] {
+			continue
+		}
+		if ev.ID != "" {
+			seenID[ev.ID] = true
+		}
+		seenKey[eventHistoryDayKey(ev)] = true
+		merged = append(merged, ev)
+	}
+
+	sort.Slice(merged, func(i, j int) bool {
+		return merged[i].StartTime.Before(merged[j].StartTime)
+	})
+	return merged
 }
 
 // SortAndSwapEvents will sort and swap in the new event data
@@ -140,6 +233,36 @@ func SortAndSwapEvents(allEventMap map[string]EggEvent, currentEggIncEvents []Eg
 	LastEvent = allEvent
 	AllEventMap = allEventMap
 	EventMutex.Unlock()
+}
+
+// AddEventHistory appends any events not already present (by ID) to EventHistory.
+func AddEventHistory(events []EggEvent) {
+	if len(events) == 0 {
+		return
+	}
+	EventMutex.Lock()
+	defer EventMutex.Unlock()
+
+	seen := make(map[string]bool, len(EventHistory))
+	for _, ev := range EventHistory {
+		if ev.ID != "" {
+			seen[ev.ID] = true
+		}
+	}
+	added := false
+	for _, ev := range events {
+		if ev.ID == "" || seen[ev.ID] {
+			continue
+		}
+		seen[ev.ID] = true
+		EventHistory = append(EventHistory, ev)
+		added = true
+	}
+	if added {
+		sort.Slice(EventHistory, func(i, j int) bool {
+			return EventHistory[i].StartTime.Before(EventHistory[j].StartTime)
+		})
+	}
 }
 
 // FindGiftEvent returns gift-boost events that occur during the specified time
