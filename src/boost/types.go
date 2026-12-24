@@ -68,7 +68,8 @@ var contractOrderNames = []string{
 	"Manual",       // ContractManualOrder
 	"Boosting IHR", // ContractOrderIHR
 	"Fuzzy IHR",    // ContractOrderIHRFuzzy
-	"Custom",       // ContractOrderCustom
+	"Custom",                // ContractOrderCustom
+	"Wonky Optimized Order", // ContractOrderOptimized
 }
 
 var contractFlagNames = []struct {
@@ -98,6 +99,7 @@ const (
 	ContractOrderIHR       = 11 // IHR based order
 	ContractOrderIHRFuzzy  = 12 // Fuzzy IHR based order
 	ContractOrderCustom    = 13 // Custom boost order using comparison language
+	ContractOrderOptimized = 14 // Smith's rule: delivery rate per optimal token count
 
 	ContractStateSignup    = 0 // Contract is in signup phase
 	ContractStateFastrun   = 1 // Contract in Boosting as fastrun

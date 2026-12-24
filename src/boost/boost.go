@@ -375,10 +375,13 @@ func getBoostOrderString(contract *Contract) string {
 			return "Random order"
 		}
 		return fmt.Sprintf("Random -> Sign-up <t:%d:R> ", thresholdStartTime.Unix())
-	case ContractOrderELR, ContractOrderTokenAsk, ContractOrderTE, ContractOrderTEFuzzy, ContractOrderIHR, ContractOrderIHRFuzzy:
+	case ContractOrderELR, ContractOrderTokenAsk, ContractOrderTE, ContractOrderTEFuzzy, ContractOrderIHR, ContractOrderIHRFuzzy, ContractOrderOptimized:
 		if contract.StartTime.IsZero() || contract.State == ContractStateSignup {
 			if contract.BoostOrder == ContractOrderELR {
 				return fmt.Sprintf("Egg Lay Rate order (%s)", bottools.GetFormattedCommand("artifact"))
+			}
+			if contract.BoostOrder == ContractOrderOptimized {
+				return wonkyOptimizedOrderLink
 			}
 			return contractOrderNames[contract.BoostOrder]
 		}
@@ -387,6 +390,9 @@ func getBoostOrderString(contract *Contract) string {
 			contract.OriginalBoostOrder = contract.BoostOrder
 			contract.BoostOrder = ContractOrderSignup
 			return "in Sign-up order"
+		}
+		if contract.BoostOrder == ContractOrderOptimized {
+			return fmt.Sprintf("%s -> Sign-up <t:%d:R> ", wonkyOptimizedOrderLink, orderThresholdTime.Unix())
 		}
 		return fmt.Sprintf("%s -> Sign-up <t:%d:R> ", contractOrderNames[contract.BoostOrder], orderThresholdTime.Unix())
 	case ContractOrderCustom:
@@ -2479,7 +2485,7 @@ func FinishContract(client dc.Client, contract *Contract) {
 
 func isDeferredSignupOrder(order int) bool {
 	switch order {
-	case ContractOrderELR, ContractOrderTokenAsk, ContractOrderTE, ContractOrderTEFuzzy, ContractOrderIHR, ContractOrderIHRFuzzy:
+	case ContractOrderELR, ContractOrderTokenAsk, ContractOrderTE, ContractOrderTEFuzzy, ContractOrderIHR, ContractOrderIHRFuzzy, ContractOrderOptimized:
 		return true
 	default:
 		return false
@@ -2596,6 +2602,8 @@ func boosterOutranks(order int, b, existing *Booster) bool {
 		return b.TECount > existing.TECount
 	case ContractOrderIHR, ContractOrderIHRFuzzy:
 		return b.IHRRate > existing.IHRRate
+	case ContractOrderOptimized:
+		return smithRatio(optimizedBoosterDeliveryRate(b), b.TokensWanted) > smithRatio(optimizedBoosterDeliveryRate(existing), existing.TokensWanted)
 	default:
 		return false
 	}
@@ -2935,6 +2943,8 @@ func reorderBoosters(contract *Contract) {
 
 	case ContractOrderCustom:
 		contract.Order = sortCustomRemaining(contract, contract.Order, contract.CustomOrderLines, false)
+	case ContractOrderOptimized:
+		reorderBoostersOptimized(contract, signupRank)
 	}
 
 	if contract.BoostOrder != ContractOrderTVal {
