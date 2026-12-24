@@ -33,6 +33,8 @@ const eggIncContractsFile string = "ttbb-data/ei-contracts.json"
 
 const eggIncEventsURL string = "https://raw.githubusercontent.com/carpetsage/egg/main/periodicals/data/events.json"
 const eggIncEventsFile string = "ttbb-data/ei-events.json"
+const eggIncLegacyEventsURL string = "https://raw.githubusercontent.com/carpetsage/egg/main/wasmegg/events/src/legacy_events.json"
+const eggIncLegacyEventsFile string = "ttbb-data/ei-legacy-events.json"
 
 const eggIncCustomEggsURL string = "https://raw.githubusercontent.com/carpetsage/egg/main/periodicals/data/customeggs.json"
 const eggIncCustomEggsFile string = "ttbb-data/ei-customeggs.json"
@@ -150,6 +152,7 @@ func HandleForceDownload(client dc.Client, e *dc.CommandEvent) {
 		}
 		fallthrough
 	case "rare":
+		dl(eggIncLegacyEventsURL, eggIncLegacyEventsFile)
 		dl(eggIncCustomEggsURL, eggIncCustomEggsFile)
 		dl(eggIncDataSchemaURL, eggIncDataSchemaFile)
 		dl(eggIncEiAfxConfigURL, eggIncEiAfxConfigFile)
@@ -680,6 +683,9 @@ func downloadEggIncData(urlStr string, filename string, force bool, maxAge time.
 		ei.LoadEventData(filename)
 		lastEventUpdate = time.Now()
 		log.Printf("EI-Events. New data loaded, length: %d\n", int64(len(body)))
+	case eggIncLegacyEventsFile:
+		ei.LoadLegacyEventData(filename)
+		log.Printf("EI-Legacy-Events. New data loaded, length: %d\n", int64(len(body)))
 	case eggIncEiAfxDataFile:
 		err := ei.LoadArtifactsData(filename)
 		if err != nil {
@@ -1029,6 +1035,9 @@ func ExecuteCronJob(client dc.Client) {
 	}
 	if !downloadEggIncData(eggIncEventsURL, eggIncEventsFile, false, 23*time.Hour) {
 		ei.LoadEventData(eggIncEventsFile)
+	}
+	if !downloadEggIncData(eggIncLegacyEventsURL, eggIncLegacyEventsFile, false, rareFetchInterval()) {
+		ei.LoadLegacyEventData(eggIncLegacyEventsFile)
 	}
 	downloadEggIncData(eggIncCustomEggsURL, eggIncCustomEggsFile, false, rareFetchInterval())
 	downloadEggIncData(eggIncDataSchemaURL, eggIncDataSchemaFile, false, rareFetchInterval())
