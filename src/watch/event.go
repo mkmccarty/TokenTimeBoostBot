@@ -52,7 +52,7 @@ func GetSlashEventCommand(cmd string) *dc.Command {
 				Options: []dc.Option{
 					dc.StringOption{
 						Name:        "date",
-						Description: "Date since 2020-01-01 (YYYY-MM-DD) or holiday + year (e.g. \"Egg Day 26\").",
+						Description: "YYYY-MM-DD (since 2020-01-01), holiday + year (e.g. \"Egg Day 26\"), or \"help\".",
 						Required:    true,
 					},
 				},
@@ -94,10 +94,18 @@ func handleEventToday(e *dc.CommandEvent) {
 
 func handleEventHistory(e *dc.CommandEvent) {
 	rawDate, _ := e.OptString("date")
+	if strings.EqualFold(strings.TrimSpace(rawDate), "help") {
+		_ = e.Respond(dc.Message{
+			Content:   formatSupportedHolidaysHelp(),
+			Ephemeral: true,
+		})
+		return
+	}
+
 	targetDate, label, err := parseEventHistoryDate(rawDate)
 	if err != nil {
 		_ = e.Respond(dc.Message{
-			Content:   fmt.Sprintf("Could not parse date %q. Use `YYYY-MM-DD`, or a holiday with a 2- or 4-digit year (e.g. `Egg Day 2026`, `Egg Day 25`, `Christmas 25`, `Easter 2026`, `Thanksgiving 24`).", rawDate),
+			Content:   fmt.Sprintf("Could not parse date %q. Use `YYYY-MM-DD`, a holiday with a 2- or 4-digit year (e.g. `Egg Day 2026`, `Christmas 25`), or `help` to list supported holidays.", rawDate),
 			Ephemeral: true,
 		})
 		return

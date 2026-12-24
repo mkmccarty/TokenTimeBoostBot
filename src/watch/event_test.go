@@ -274,4 +274,17 @@ func TestHandleEventSubcommands(t *testing.T) {
 	if evBad.LastResponse == nil || !evBad.LastResponse.Ephemeral {
 		t.Fatalf("expected ephemeral error response for invalid date, got %+v", evBad.LastResponse)
 	}
+
+	// history: help
+	evHelp := newEventSubcommandEvent(t, "history", `{"name":"date","type":3,"value":"help"}`)
+	HandleEvent(evHelp)
+	if evHelp.LastResponse == nil || !evHelp.LastResponse.Ephemeral {
+		t.Fatalf("expected ephemeral help response, got %+v", evHelp.LastResponse)
+	}
+	if !strings.Contains(evHelp.LastResponse.Content, "Egg Day") || !strings.Contains(evHelp.LastResponse.Content, "Guy Fawkes Night") {
+		t.Fatalf("expected holiday list in help response, got %q", evHelp.LastResponse.Content)
+	}
+	if len(evHelp.LastResponse.Content) > 2000 {
+		t.Fatalf("help response exceeds Discord 2000-char limit: %d", len(evHelp.LastResponse.Content))
+	}
 }
