@@ -310,6 +310,19 @@ func FindEggEmoji(eggOrig string) string {
 	return fmt.Sprintf("<:%s:>", eggUnknownName)
 }
 
+// FindEggEmojiName returns the emoji icon name (e.g. "egg_quantum") for an egg name.
+func FindEggEmojiName(eggOrig string) string {
+	keyWithPrefix, keyWithoutPrefix := normalizeEggEmojiKey(eggOrig)
+
+	if emoji, ok := getBotEmojiData(keyWithPrefix); ok && emoji.Name != "" {
+		return emoji.Name
+	}
+	if emoji, ok := getBotEmojiData(keyWithoutPrefix); ok && emoji.Name != "" {
+		return emoji.Name
+	}
+	return keyWithPrefix
+}
+
 // FindEggComponentEmoji will find the token emoji and return it as a component emoji
 func FindEggComponentEmoji(eggOrig string) *dc.Emoji {
 	keyWithPrefix, keyWithoutPrefix := normalizeEggEmojiKey(eggOrig)

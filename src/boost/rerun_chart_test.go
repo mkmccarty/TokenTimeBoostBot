@@ -288,7 +288,10 @@ func TestPrintContractChart_ThresholdIncludesUnplayedContracts(t *testing.T) {
 	}
 
 	// percent = 10 -> filters to < 90% (100 - 10) of speedrun potential
-	components := printContractChart("user1", archive, 10, 1, nil, nil, false, "")
+	components, files := printContractChart("user1", archive, 10, 1, nil, nil, rerunViewTable, "")
+	if len(files) != 0 {
+		t.Errorf("expected no files in table view, got %d", len(files))
+	}
 	if len(components) == 0 {
 		t.Fatalf("expected non-empty components")
 	}
@@ -330,5 +333,164 @@ func TestPrintContractChart_ThresholdIncludesUnplayedContracts(t *testing.T) {
 	// idV1 was version 1 -> should NOT be included
 	if strings.Contains(fullOutput, idV1) {
 		t.Errorf("expected v1 contract %s to be excluded", idV1)
+	}
+}
+
+func TestRenderContractChartTableImage(t *testing.T) {
+	ei.EggIncContractsMutex.Lock()
+	origAll := ei.EggIncContractsAll
+	ei.EggIncContractsAll = make(map[string]ei.EggIncContract)
+	now := time.Now()
+	ei.EggIncContractsAll["test-quantum"] = ei.EggIncContract{
+		ID:              "test-quantum",
+		Name:            "Quantum Blitz",
+		EggName:         "quantum",
+		ContractVersion: 2,
+		CxpMax:          100000,
+		MaxCoopSize:     4,
+		ValidUntil:      now.Add(72 * time.Hour),
+	}
+	ei.EggIncContractsAll["test-superfood"] = ei.EggIncContract{
+		ID:              "test-superfood",
+		Name:            "Superfood Fever",
+		EggName:         "superfood",
+		ContractVersion: 2,
+		CxpMax:          80000,
+		MaxCoopSize:     2,
+		ValidUntil:      now.Add(-24 * time.Hour),
+	}
+	ei.EggIncContractsMutex.Unlock()
+	defer func() {
+		ei.EggIncContractsMutex.Lock()
+		ei.EggIncContractsAll = origAll
+		ei.EggIncContractsMutex.Unlock()
+	}()
+
+	rows := []chartRow{
+		{
+			contractID:  "test-quantum",
+			cxp:         82500,
+			maxCxp:      100000,
+			gap:         17500,
+			percent:     82.5,
+			validUntil:  now.Add(72 * time.Hour).Unix(),
+			dayLabel:    "U",
+			hasSiab:     true,
+			maxCoopSize: 4,
+		},
+		{
+			contractID:  "test-superfood",
+			cxp:         0,
+			maxCxp:      80000,
+			gap:         80000,
+			percent:     0,
+			validUntil:  now.Add(-24 * time.Hour).Unix(),
+			dayLabel:    "W",
+			hasSiab:     false,
+			maxCoopSize: 2,
+		},
+	}
+
+	// Standard (non-predictions) image table
+	imgBytes, err := RenderContractChartTableImage(rows, false)
+	if err != nil {
+		t.Fatalf("RenderContractChartTableImage(hasDayMap=false) failed: %v", err)
+	}
+	if len(imgBytes) == 0 {
+		t.Fatal("RenderContractChartTableImage(hasDayMap=false) returned empty bytes")
+	}
+
+	// Predictions image table (coop size + Wed / Fri + ultra icon)
+	predBytes, err := RenderContractChartTableImage(rows, true)
+	if err != nil {
+		t.Fatalf("RenderContractChartTableImage(hasDayMap=true) failed: %v", err)
+	}
+	if len(predBytes) == 0 {
+		t.Fatal("RenderContractChartTableImage(hasDayMap=true) returned empty bytes")
+	}
+}
+
+func TestRenderChartSession_ImageViewAndToggleCycle(t *testing.T) {
+	ei.EggIncContractsMutex.Lock()
+	origAll := ei.EggIncContractsAll
+	ei.EggIncContractsAll = make(map[string]ei.EggIncContract)
+	now := time.Now()
+	ei.EggIncContractsAll["test-img-contract"] = ei.EggIncContract{
+		ID:              "test-img-contract",
+		Name:            "Image Test Contract",
+		EggName:         "tachyon",
+		ContractVersion: 2,
+		CxpMax:          50000,
+		MaxCoopSize:     3,
+		ValidUntil:      now.Add(48 * time.Hour),
+	}
+	ei.EggIncContractsMutex.Unlock()
+	defer func() {
+		ei.EggIncContractsMutex.Lock()
+		ei.EggIncContractsAll = origAll
+		ei.EggIncContractsMutex.Unlock()
+	}()
+
+	session := &chartSession{
+		uuidStr:  "test-toggle-cycle",
+		userID:   "4",
+		percent:  -100,
+		viewMode: rerunViewTable,
+		rows: []chartRow{
+			{
+				contractID:  "test-img-contract",
+				cxp:         40000,
+				maxCxp:      50000,
+				gap:         10000,
+				percent:     80.0,
+				validUntil:  now.Add(48 * time.Hour).Unix(),
+				maxCoopSize: 3,
+			},
+		},
+	}
+
+	// Render directly in image mode
+	session.viewMode = rerunViewImage
+	comps, files := renderChartSession(session)
+	if len(files) != 1 || files[0].Name != "rerun_chart.png" {
+		t.Fatalf("expected rerun_chart.png attachment in image view, got %d files", len(files))
+	}
+	foundGallery := false
+	for _, comp := range comps {
+		if mg, ok := comp.(dc.MediaGallery); ok {
+			if len(mg.Items) > 0 && mg.Items[0].URL == "attachment://rerun_chart.png" {
+				foundGallery = true
+			}
+		}
+	}
+	if !foundGallery {
+		t.Errorf("expected MediaGallery referencing attachment://rerun_chart.png")
+	}
+
+	// Reset to table and test toggle cycle: table -> mobile -> image -> table
+	session.viewMode = rerunViewTable
+	session.mobileFriendly = false
+	chartSessionsMutex.Lock()
+	chartSessions[session.uuidStr] = session
+	chartSessionsMutex.Unlock()
+	defer func() {
+		chartSessionsMutex.Lock()
+		delete(chartSessions, session.uuidStr)
+		chartSessionsMutex.Unlock()
+	}()
+
+	HandleChartReactions(dctest.ComponentButtonEvent("chart#toggleview#" + session.uuidStr))
+	if session.viewMode != rerunViewMobile || !session.mobileFriendly {
+		t.Errorf("after 1st toggle: got viewMode=%s mobileFriendly=%v, want mobile/true", session.viewMode, session.mobileFriendly)
+	}
+
+	HandleChartReactions(dctest.ComponentButtonEvent("chart#toggleview#" + session.uuidStr))
+	if session.viewMode != rerunViewImage || session.mobileFriendly {
+		t.Errorf("after 2nd toggle: got viewMode=%s mobileFriendly=%v, want image/false", session.viewMode, session.mobileFriendly)
+	}
+
+	HandleChartReactions(dctest.ComponentButtonEvent("chart#toggleview#" + session.uuidStr))
+	if session.viewMode != rerunViewTable || session.mobileFriendly {
+		t.Errorf("after 3rd toggle: got viewMode=%s mobileFriendly=%v, want table/false", session.viewMode, session.mobileFriendly)
 	}
 }

@@ -1,6 +1,7 @@
 package boost
 
 import (
+	"bytes"
 	"fmt"
 	"log"
 	"math"
@@ -42,6 +43,7 @@ type chartSession struct {
 	expiresAt      time.Time
 	hasDayMap      bool
 	mobileFriendly bool
+	viewMode       string // "table", "mobile", or "image"
 	siabOnly       bool
 	generousGift   bool
 }
@@ -54,7 +56,23 @@ var (
 const (
 	rerunSortByMiscKey       = "rerunSortBy"
 	predictionsSortByMiscKey = "predictionsSortBy"
+	rerunViewModeMiscKey     = "rerunChartViewMode"
+
+	rerunViewTable  = "table"
+	rerunViewMobile = "mobile"
+	rerunViewImage  = "image"
 )
+
+func normalizeRerunViewMode(mode string) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case rerunViewMobile:
+		return rerunViewMobile
+	case rerunViewImage:
+		return rerunViewImage
+	default:
+		return rerunViewTable
+	}
+}
 
 func isValidChartSortBy(sortBy string) bool {
 	switch sortBy {
@@ -107,7 +125,7 @@ func makeUnplayedChartRow(c ei.EggIncContract, generousGift bool, dayLabel strin
 	}
 }
 
-func printContractChart(userID string, archive []*ei.LocalContract, percent int, page int, contractIDList []string, contractDayMap map[string]string, mobileFriendly bool, seasonScope string) []dc.LayoutComponent {
+func printContractChart(userID string, archive []*ei.LocalContract, percent int, page int, contractIDList []string, contractDayMap map[string]string, viewMode string, seasonScope string) ([]dc.LayoutComponent, []dc.File) {
 	cleanupChartSessions()
 	var rows []chartRow
 
@@ -129,7 +147,7 @@ func printContractChart(userID string, archive []*ei.LocalContract, percent int,
 		log.Print("No archived contracts found in Egg Inc API response")
 		return []dc.LayoutComponent{dc.TextDisplay{
 			Content: "No archived contracts found in Egg Inc API response",
-		}}
+		}}, nil
 	}
 	log.Printf("Downloaded %d archived contracts from Egg Inc API for %s\n", len(archive), eiUserName)
 
@@ -287,6 +305,7 @@ func printContractChart(userID string, archive []*ei.LocalContract, percent int,
 		}
 	}
 
+	normViewMode := normalizeRerunViewMode(viewMode)
 	session := &chartSession{
 		uuidStr:        uuid.NewV7().String(),
 		userID:         userID,
@@ -298,7 +317,8 @@ func printContractChart(userID string, archive []*ei.LocalContract, percent int,
 		seasonScope:    seasonScope,
 		expiresAt:      time.Now().Add(15 * time.Minute),
 		hasDayMap:      len(contractDayMap) > 0,
-		mobileFriendly: mobileFriendly,
+		mobileFriendly: normViewMode == rerunViewMobile,
+		viewMode:       normViewMode,
 		generousGift:   generousGift,
 	}
 	if session.page < 0 {
@@ -311,8 +331,134 @@ func printContractChart(userID string, archive []*ei.LocalContract, percent int,
 	return renderChartSession(session)
 }
 
-func renderChartSession(session *chartSession) []dc.LayoutComponent {
+func formatChartExpiry(validUntil, now int64) string {
+	if validUntil <= 0 {
+		return "—"
+	}
+	diff := validUntil - now
+	if diff > 0 {
+		d := time.Duration(diff) * time.Second
+		days := int(d.Hours()) / 24
+		hours := int(d.Hours()) % 24
+		mins := int(d.Minutes()) % 60
+		if days > 0 {
+			return fmt.Sprintf("%dd %dh", days, hours)
+		}
+		if hours > 0 {
+			return fmt.Sprintf("%dh %dm", hours, mins)
+		}
+		if mins > 0 {
+			return fmt.Sprintf("%dm", mins)
+		}
+		return "<1m"
+	}
+	return time.Unix(validUntil, 0).Format("Jan 2")
+}
+
+// RenderContractChartTableImage renders a page of rerun chart rows as a colorful PNG table
+// combining the structured table layout with the egg icons, contract names, SIAB icons,
+// coop sizes, and day/ultra indicators from the mobile view.
+func RenderContractChartTableImage(rows []chartRow, hasDayMap bool) ([]byte, error) {
+	now := time.Now().Unix()
+
+	anySiab := false
+	for _, r := range rows {
+		if r.hasSiab {
+			anySiab = true
+			break
+		}
+	}
+
+	cols := []TableImageColumn{
+		{Label: "", Align: bottools.StringAlignCenter}, // Egg icon
+		{Label: "Contract", Align: bottools.StringAlignLeft},
+		{Label: "CS", Align: bottools.StringAlignRight},
+		{Label: "High", Align: bottools.StringAlignRight},
+		{Label: "Gap", Align: bottools.StringAlignRight},
+		{Label: "%", Align: bottools.StringAlignRight},
+	}
+	if anySiab {
+		cols = append(cols, TableImageColumn{Label: "", IconName: "SIAB_T4L", Align: bottools.StringAlignCenter})
+	}
+	if hasDayMap {
+		cols = append(cols,
+			TableImageColumn{Label: "Coop", Align: bottools.StringAlignCenter},
+			TableImageColumn{Label: "Day", Align: bottools.StringAlignCenter},
+		)
+	} else {
+		cols = append(cols, TableImageColumn{Label: "Expires", Align: bottools.StringAlignRight})
+	}
+
+	tableRows := make([]TableImageRow, 0, len(rows))
+	for _, r := range rows {
+		c, _ := ei.GetEggIncContract(r.contractID)
+		name := c.Name
+		if name == "" {
+			name = r.contractID
+		}
+
+		eggIconName := ei.FindEggEmojiName(c.EggName)
+		if bottools.LoadLocalEmojiIcon(eggIconName) == nil {
+			eggIconName = "egg_unknown"
+		}
+
+		cxpVal := int(math.Ceil(r.cxp))
+		maxCxpVal := int(math.Ceil(r.maxCxp))
+		gapVal := int(math.Ceil(r.gap))
+
+		gapColor := ""
+		if gapVal > 0 {
+			gapColor = "green"
+		}
+		pctColor := ""
+		if r.percent >= 100.0 {
+			pctColor = "green"
+		} else if r.cxp <= 0 {
+			pctColor = "red"
+		}
+
+		cells := []TableImageCell{
+			{IconName: eggIconName},
+			{Text: name},
+			{Text: bottools.FormatIntWithCommas(cxpVal)},
+			{Text: bottools.FormatIntWithCommas(maxCxpVal)},
+			{Text: bottools.FormatIntWithCommas(gapVal), Color: gapColor},
+			{Text: fmt.Sprintf("%.1f%%", r.percent), Color: pctColor},
+		}
+		if anySiab {
+			siabCell := TableImageCell{}
+			if r.hasSiab {
+				siabCell = TableImageCell{IconName: "SIAB_T4L"}
+			}
+			cells = append(cells, siabCell)
+		}
+		if hasDayMap {
+			dayCell := TableImageCell{Text: r.dayLabel}
+			switch r.dayLabel {
+			case "W":
+				dayCell = TableImageCell{Text: "Wed"}
+			case "F":
+				dayCell = TableImageCell{Text: "Fri"}
+			case "U":
+				dayCell = TableImageCell{Text: "Fri", TrailingIconName: "ultra"}
+			}
+			cells = append(cells,
+				TableImageCell{Text: fmt.Sprintf("%dp", r.maxCoopSize)},
+				dayCell,
+			)
+		} else {
+			cells = append(cells, TableImageCell{Text: formatChartExpiry(r.validUntil, now)})
+		}
+
+		tableRows = append(tableRows, TableImageRow{Cells: cells})
+	}
+
+	return RenderTableImage(cols, tableRows)
+}
+
+func renderChartSession(session *chartSession) ([]dc.LayoutComponent, []dc.File) {
 	var components []dc.LayoutComponent
+	var files []dc.File
 	divider := true
 	spacing := dc.SeparatorSpacingSmall
 	builder := strings.Builder{}
@@ -558,100 +704,130 @@ func renderChartSession(session *chartSession) []dc.LayoutComponent {
 	if len(pageRows) == 0 {
 		components = append(components, dc.TextDisplay{Content: "No contracts met this condition.\n"})
 		components = append(components, buildChartControls(session, totalPages)...)
-		return components
+		return components, nil
 	}
 
-	if !session.mobileFriendly {
-		if session.hasDayMap {
-			fmt.Fprintf(&builder, "`%12s %6s %6s %6s %6s %3s %3s`\n",
-				bottools.AlignString("CONTRACT-ID", 25, bottools.StringAlignCenter),
-				bottools.AlignString("CS", 6, bottools.StringAlignCenter),
-				bottools.AlignString("HIGH", 6, bottools.StringAlignCenter),
-				bottools.AlignString("GAP", 6, bottools.StringAlignRight),
-				bottools.AlignString("%", 4, bottools.StringAlignCenter),
-				bottools.AlignString("👤", 3, bottools.StringAlignCenter),
-				bottools.AlignString("Day", 6, bottools.StringAlignCenter),
-			)
-		} else {
-			fmt.Fprintf(&builder, "`%12s %6s %6s %6s %6s`\n",
-				bottools.AlignString("CONTRACT-ID", 25, bottools.StringAlignCenter),
-				bottools.AlignString("CS", 6, bottools.StringAlignCenter),
-				bottools.AlignString("HIGH", 6, bottools.StringAlignCenter),
-				bottools.AlignString("GAP", 6, bottools.StringAlignRight),
-				bottools.AlignString("%", 4, bottools.StringAlignCenter),
-			)
-		}
-	}
-
-	for _, r := range pageRows {
-		siabIcon := ""
-		if r.hasSiab {
-			siabIcon = " " + ei.GetBotEmojiMarkdown("SIAB_T4L")
-		}
-
+	viewMode := session.viewMode
+	if viewMode == "" {
 		if session.mobileFriendly {
-			c := ei.EggIncContractsAll[r.contractID]
-			name := c.Name
-			if name == "" {
-				name = r.contractID
-			}
-			eggEmoji := ei.FindEggEmoji(c.EggName)
-
-			dayStr := ""
-			if session.hasDayMap && r.dayLabel != "" {
-				switch r.dayLabel {
-				case "W":
-					dayStr = " - **Wed**"
-				case "F":
-					dayStr = " - **Fri**"
-				case "U":
-					dayStr = " - **Fri**" + ei.GetBotEmojiMarkdown("ultra")
-				default:
-					dayStr = " - **" + r.dayLabel + "**"
-				}
-			}
-
-			expireStr := ""
-			if !session.hasDayMap && r.validUntil > 0 {
-				expireStr = fmt.Sprintf(" <t:%d:R>", r.validUntil)
-			}
-
-			szStr := ""
-			if session.hasDayMap {
-				szStr = fmt.Sprintf("/ **%dp** ", r.maxCoopSize)
-			}
-
-			fmt.Fprintf(&builder, "%s **%s**%s%s%s%s\n",
-				eggEmoji, name, szStr, siabIcon, dayStr, expireStr)
-
-			fmt.Fprintf(&builder, "-# _       _ CS: **%d** / %d (%.1f%%) Gap: **%d**\n",
-				int(math.Ceil(r.cxp)), int(math.Ceil(r.maxCxp)), r.percent, int(math.Ceil(r.gap)))
+			viewMode = rerunViewMobile
 		} else {
+			viewMode = rerunViewTable
+		}
+	}
+
+	imageRendered := false
+	if viewMode == rerunViewImage {
+		imgBytes, err := RenderContractChartTableImage(pageRows, session.hasDayMap)
+		if err != nil {
+			log.Printf("[rerun-chart] Error rendering chart image: %v", err)
+		} else if len(imgBytes) > 0 {
+			filename := "rerun_chart.png"
+			files = append(files, dc.File{
+				Name:        filename,
+				ContentType: "image/png",
+				Reader:      bytes.NewReader(imgBytes),
+			})
+			components = append(components, dc.MediaGallery{
+				Items: []dc.MediaItem{{URL: "attachment://" + filename}},
+			})
+			imageRendered = true
+		}
+	}
+
+	if !imageRendered {
+		if viewMode != rerunViewMobile {
 			if session.hasDayMap {
-				fmt.Fprintf(&builder, "`%12s %6s %6s %6s %6s %3s %3s`%s\n",
-					bottools.AlignString(r.contractID, 25, bottools.StringAlignLeft),
-					bottools.AlignString(fmt.Sprintf("%d", int(math.Ceil(r.cxp))), 6, bottools.StringAlignRight),
-					bottools.AlignString(fmt.Sprintf("%d", int(math.Ceil(r.maxCxp))), 6, bottools.StringAlignRight),
-					bottools.AlignString(fmt.Sprintf("%d", int(math.Ceil(r.gap))), 6, bottools.StringAlignRight),
-					bottools.AlignString(fmt.Sprintf("%.1f", r.percent), 4, bottools.StringAlignCenter),
-					bottools.AlignString(fmt.Sprintf("%d", r.maxCoopSize), 3, bottools.StringAlignCenter),
-					bottools.AlignString(r.dayLabel, 6, bottools.StringAlignCenter),
-					siabIcon)
+				fmt.Fprintf(&builder, "`%12s %6s %6s %6s %6s %3s %3s`\n",
+					bottools.AlignString("CONTRACT-ID", 25, bottools.StringAlignCenter),
+					bottools.AlignString("CS", 6, bottools.StringAlignCenter),
+					bottools.AlignString("HIGH", 6, bottools.StringAlignCenter),
+					bottools.AlignString("GAP", 6, bottools.StringAlignRight),
+					bottools.AlignString("%", 4, bottools.StringAlignCenter),
+					bottools.AlignString("👤", 3, bottools.StringAlignCenter),
+					bottools.AlignString("Day", 6, bottools.StringAlignCenter),
+				)
 			} else {
-				fmt.Fprintf(&builder, "`%12s %6s %6s %6s %6s`%s <t:%d:R>\n",
-					bottools.AlignString(r.contractID, 25, bottools.StringAlignLeft),
-					bottools.AlignString(fmt.Sprintf("%d", int(math.Ceil(r.cxp))), 6, bottools.StringAlignRight),
-					bottools.AlignString(fmt.Sprintf("%d", int(math.Ceil(r.maxCxp))), 6, bottools.StringAlignRight),
-					bottools.AlignString(fmt.Sprintf("%d", int(math.Ceil(r.gap))), 6, bottools.StringAlignRight),
-					bottools.AlignString(fmt.Sprintf("%.1f", r.percent), 4, bottools.StringAlignCenter),
-					siabIcon,
-					r.validUntil)
+				fmt.Fprintf(&builder, "`%12s %6s %6s %6s %6s`\n",
+					bottools.AlignString("CONTRACT-ID", 25, bottools.StringAlignCenter),
+					bottools.AlignString("CS", 6, bottools.StringAlignCenter),
+					bottools.AlignString("HIGH", 6, bottools.StringAlignCenter),
+					bottools.AlignString("GAP", 6, bottools.StringAlignRight),
+					bottools.AlignString("%", 4, bottools.StringAlignCenter),
+				)
+			}
+		}
+
+		for _, r := range pageRows {
+			siabIcon := ""
+			if r.hasSiab {
+				siabIcon = " " + ei.GetBotEmojiMarkdown("SIAB_T4L")
+			}
+
+			if viewMode == rerunViewMobile {
+				c := ei.EggIncContractsAll[r.contractID]
+				name := c.Name
+				if name == "" {
+					name = r.contractID
+				}
+				eggEmoji := ei.FindEggEmoji(c.EggName)
+
+				dayStr := ""
+				if session.hasDayMap && r.dayLabel != "" {
+					switch r.dayLabel {
+					case "W":
+						dayStr = " - **Wed**"
+					case "F":
+						dayStr = " - **Fri**"
+					case "U":
+						dayStr = " - **Fri**" + ei.GetBotEmojiMarkdown("ultra")
+					default:
+						dayStr = " - **" + r.dayLabel + "**"
+					}
+				}
+
+				expireStr := ""
+				if !session.hasDayMap && r.validUntil > 0 {
+					expireStr = fmt.Sprintf(" <t:%d:R>", r.validUntil)
+				}
+
+				szStr := ""
+				if session.hasDayMap {
+					szStr = fmt.Sprintf("/ **%dp** ", r.maxCoopSize)
+				}
+
+				fmt.Fprintf(&builder, "%s **%s**%s%s%s%s\n",
+					eggEmoji, name, szStr, siabIcon, dayStr, expireStr)
+
+				fmt.Fprintf(&builder, "-# _       _ CS: **%d** / %d (%.1f%%) Gap: **%d**\n",
+					int(math.Ceil(r.cxp)), int(math.Ceil(r.maxCxp)), r.percent, int(math.Ceil(r.gap)))
+			} else {
+				if session.hasDayMap {
+					fmt.Fprintf(&builder, "`%12s %6s %6s %6s %6s %3s %3s`%s\n",
+						bottools.AlignString(r.contractID, 25, bottools.StringAlignLeft),
+						bottools.AlignString(fmt.Sprintf("%d", int(math.Ceil(r.cxp))), 6, bottools.StringAlignRight),
+						bottools.AlignString(fmt.Sprintf("%d", int(math.Ceil(r.maxCxp))), 6, bottools.StringAlignRight),
+						bottools.AlignString(fmt.Sprintf("%d", int(math.Ceil(r.gap))), 6, bottools.StringAlignRight),
+						bottools.AlignString(fmt.Sprintf("%.1f", r.percent), 4, bottools.StringAlignCenter),
+						bottools.AlignString(fmt.Sprintf("%d", r.maxCoopSize), 3, bottools.StringAlignCenter),
+						bottools.AlignString(r.dayLabel, 6, bottools.StringAlignCenter),
+						siabIcon)
+				} else {
+					fmt.Fprintf(&builder, "`%12s %6s %6s %6s %6s`%s <t:%d:R>\n",
+						bottools.AlignString(r.contractID, 25, bottools.StringAlignLeft),
+						bottools.AlignString(fmt.Sprintf("%d", int(math.Ceil(r.cxp))), 6, bottools.StringAlignRight),
+						bottools.AlignString(fmt.Sprintf("%d", int(math.Ceil(r.maxCxp))), 6, bottools.StringAlignRight),
+						bottools.AlignString(fmt.Sprintf("%d", int(math.Ceil(r.gap))), 6, bottools.StringAlignRight),
+						bottools.AlignString(fmt.Sprintf("%.1f", r.percent), 4, bottools.StringAlignCenter),
+						siabIcon,
+						r.validUntil)
+				}
 			}
 		}
 	}
 
 	fmt.Fprintf(&builder, "\nShowing page %d of %d (%d total contracts).\n", session.page+1, totalPages, len(displayRows))
-	if !session.mobileFriendly && session.hasDayMap {
+	if viewMode == rerunViewTable && session.hasDayMap {
 		fmt.Fprintf(&builder, "-# Predicted contract days: W=Wednesday, F=Friday, U=Friday%s\n", ei.GetBotEmojiMarkdown("ultra"))
 	}
 	rateVal := "6"
@@ -666,7 +842,7 @@ func renderChartSession(session *chartSession) []dc.LayoutComponent {
 	components = append(components, dc.TextDisplay{Content: builder.String()})
 	components = append(components, buildChartControls(session, totalPages)...)
 
-	return components
+	return components, files
 }
 
 // buildSeasonRows rebuilds the row data for a season chart when the user
@@ -973,9 +1149,20 @@ func buildChartControls(session *chartSession, totalPages int) []dc.LayoutCompon
 	}
 
 	var actionButtons []dc.InteractiveComponent
+	viewMode := session.viewMode
+	if viewMode == "" {
+		if session.mobileFriendly {
+			viewMode = rerunViewMobile
+		} else {
+			viewMode = rerunViewTable
+		}
+	}
 	viewLabel := "Mobile View"
-	if session.mobileFriendly {
-		viewLabel = "Desktop View"
+	switch viewMode {
+	case rerunViewMobile:
+		viewLabel = "Image View"
+	case rerunViewImage:
+		viewLabel = "Table View"
 	}
 	actionButtons = append(actionButtons, dc.Button{
 		Label:    viewLabel,
@@ -1103,8 +1290,28 @@ func HandleChartReactions(e *dc.ComponentEvent) {
 	case "last":
 		session.page = 999999 // Let renderChartSession clamp this to the actual last page
 	case "toggleview":
-		session.mobileFriendly = !session.mobileFriendly
-		farmerstate.SetMiscSettingString(session.userID, "rerunMobileFriendly", strconv.FormatBool(session.mobileFriendly))
+		curMode := session.viewMode
+		if curMode == "" {
+			if session.mobileFriendly {
+				curMode = rerunViewMobile
+			} else {
+				curMode = rerunViewTable
+			}
+		}
+		switch curMode {
+		case rerunViewTable:
+			session.viewMode = rerunViewMobile
+			session.mobileFriendly = true
+			farmerstate.SetMiscSettingString(session.userID, "rerunMobileFriendly", "true")
+		case rerunViewMobile:
+			session.viewMode = rerunViewImage
+			session.mobileFriendly = false
+		default:
+			session.viewMode = rerunViewTable
+			session.mobileFriendly = false
+			farmerstate.SetMiscSettingString(session.userID, "rerunMobileFriendly", "false")
+		}
+		farmerstate.SetMiscSettingString(session.userID, rerunViewModeMiscKey, session.viewMode)
 	case "togglesiab":
 		session.siabOnly = !session.siabOnly
 		session.page = 0 // Reset to first page on filter change
@@ -1200,11 +1407,12 @@ func HandleChartReactions(e *dc.ComponentEvent) {
 		session.page = 0
 	}
 
-	components := renderChartSession(session)
+	_ = e.DeferUpdate()
+	components, files := renderChartSession(session)
 
-	if err := e.Update(dc.Message{
-		Ephemeral:  e.MessageIsEphemeral(),
+	if err := e.EditResponse(dc.Message{
 		Components: components,
+		Files:      files,
 	}); err != nil {
 		log.Printf("[rerun-chart] error updating chart message: %v", err)
 	}
