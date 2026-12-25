@@ -581,3 +581,86 @@ func TestFitStonesEmbed(t *testing.T) {
 		t.Fatalf("expected total embed size including fields <= 5800, got %d", total)
 	}
 }
+
+func TestBuildArtifactImageCells_FavorsSIABForCompassOrGusset(t *testing.T) {
+	tests := []struct {
+		name string
+		as   artifactSet
+		want [4]TableImageCell
+	}{
+		{
+			name: "SIAB fills missing gusset even when higher-slot extra exists",
+			as: artifactSet{
+				deflector:       artifact{abbrev: "T4E"},
+				metronome:       artifact{abbrev: "T4L"},
+				compass:         artifact{abbrev: "T4L"},
+				siab:            artifact{abbrev: "T4C"},
+				siabSlots:       0,
+				extraSlotCounts: []int{3},
+			},
+			want: [4]TableImageCell{
+				{Text: "T4E", IconName: "defl_T4E"},
+				{Text: "T4L", IconName: "metr_T4L"},
+				{Text: "T4L", IconName: "comp_T4L"},
+				{Text: "T4C", IconName: "SIAB_T4C"},
+			},
+		},
+		{
+			name: "SIAB fills missing compass",
+			as: artifactSet{
+				deflector: artifact{abbrev: "T4L"},
+				metronome: artifact{abbrev: "T4L"},
+				gusset:    artifact{abbrev: "T4L"},
+				siab:      artifact{abbrev: "T4E"},
+				siabSlots: 2,
+			},
+			want: [4]TableImageCell{
+				{Text: "T4L", IconName: "defl_T4L"},
+				{Text: "T4L", IconName: "metr_T4L"},
+				{Text: "T4E", IconName: "SIAB_T4E"},
+				{Text: "T4L", IconName: "gusset_T4L"},
+			},
+		},
+		{
+			name: "SIAB fills first missing of compass or gusset and extra fills the other",
+			as: artifactSet{
+				deflector:       artifact{abbrev: "T4L"},
+				metronome:       artifact{abbrev: "T4L"},
+				siab:            artifact{abbrev: "T4R"},
+				siabSlots:       1,
+				extraSlotCounts: []int{3},
+			},
+			want: [4]TableImageCell{
+				{Text: "T4L", IconName: "defl_T4L"},
+				{Text: "T4L", IconName: "metr_T4L"},
+				{Text: "T4R", IconName: "SIAB_T4R"},
+				{Text: "L", IconName: "legendary"},
+			},
+		},
+		{
+			name: "SIAB falls back to generic slot icon when compass and gusset are equipped",
+			as: artifactSet{
+				metronome: artifact{abbrev: "T4L"},
+				compass:   artifact{abbrev: "T4L"},
+				gusset:    artifact{abbrev: "T4L"},
+				siab:      artifact{abbrev: "T4L"},
+				siabSlots: 3,
+			},
+			want: [4]TableImageCell{
+				{Text: "L", IconName: "legendary"},
+				{Text: "T4L", IconName: "metr_T4L"},
+				{Text: "T4L", IconName: "comp_T4L"},
+				{Text: "T4L", IconName: "gusset_T4L"},
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := buildArtifactImageCells(tt.as)
+			if got != tt.want {
+				t.Fatalf("buildArtifactImageCells() = %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+}
