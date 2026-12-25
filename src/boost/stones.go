@@ -211,6 +211,8 @@ type artifactSet struct {
 	metronome        artifact
 	compass          artifact
 	gusset           artifact
+	siab             artifact
+	siabSlots        int
 
 	tachStoneSlotted   int
 	tachStones         []int
@@ -334,12 +336,21 @@ func artifactIconName(prefix, abbrev string) string {
 
 func buildArtifactImageCells(as artifactSet) [4]TableImageCell {
 	extras := slices.Clone(as.extraSlotCounts)
+	siabUsed := false
+	useSIAB := as.siab.abbrev != "" && (as.compass.abbrev == "" || as.gusset.abbrev == "")
+	if !useSIAB && as.siabSlots >= 1 && as.siabSlots <= 3 {
+		extras = append(extras, as.siabSlots)
+	}
 	sort.Sort(sort.Reverse(sort.IntSlice(extras)))
 	extraIdx := 0
 
-	makeCell := func(prefix, abbrev string) TableImageCell {
+	makeCell := func(prefix, abbrev string, allowSIAB bool) TableImageCell {
 		if abbrev != "" {
 			return TableImageCell{Text: abbrev, IconName: artifactIconName(prefix, abbrev)}
+		}
+		if allowSIAB && useSIAB && !siabUsed {
+			siabUsed = true
+			return TableImageCell{Text: as.siab.abbrev, IconName: artifactIconName("SIAB_", as.siab.abbrev)}
 		}
 		if extraIdx < len(extras) {
 			slots := extras[extraIdx]
@@ -357,10 +368,10 @@ func buildArtifactImageCells(as artifactSet) [4]TableImageCell {
 	}
 
 	return [4]TableImageCell{
-		makeCell("defl_", as.deflector.abbrev),
-		makeCell("metr_", as.metronome.abbrev),
-		makeCell("comp_", as.compass.abbrev),
-		makeCell("gusset_", as.gusset.abbrev),
+		makeCell("defl_", as.deflector.abbrev, false),
+		makeCell("metr_", as.metronome.abbrev, false),
+		makeCell("comp_", as.compass.abbrev, true),
+		makeCell("gusset_", as.gusset.abbrev, true),
 	}
 }
 
@@ -705,7 +716,10 @@ func renderCoopStatusStonesWithTable(channelID string, contractID string, coopSt
 				as.staabArtifacts[i] = fmt.Sprintf("%s Gusset", strType)
 			case ei.ArtifactSpec_SHIP_IN_A_BOTTLE:
 				as.staabArtifacts[i] = fmt.Sprintf("%s SIAB", strType)
-				if numStones >= 1 && numStones <= 3 {
+				if as.siab.abbrev == "" {
+					as.siab.abbrev = strType
+					as.siabSlots = numStones
+				} else if numStones >= 1 && numStones <= 3 {
 					as.extraSlotCounts = append(as.extraSlotCounts, numStones)
 				}
 			case ei.ArtifactSpec_UNKNOWN:
