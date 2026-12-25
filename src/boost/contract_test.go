@@ -2726,3 +2726,60 @@ func TestAddFarmerToContract_LinkedAltWithoutActAsDoesNotAddMainController(t *te
 		t.Errorf("expected AddGuildMemberRole for alt %s, calls: %v", altID, client.AllCalls())
 	}
 }
+
+func TestBoosting_SkipsNilBoosterInOrder(t *testing.T) {
+	client := dctest.New()
+	contract := &Contract{
+		ContractHash:         "test-boosting-nil-order",
+		ContractID:           "test-contract",
+		CoopID:               "test-coop",
+		CoopSize:             3,
+		State:                ContractStateBanker,
+		StartTime:            time.Now().Add(-5 * time.Minute),
+		EstimatedDuration:    time.Hour,
+		Order:                []string{"userA", "missing-user", "userB"},
+		CurrentBoosterUserID: "userA",
+		Location: []*LocationData{{
+			GuildID:   "guild1",
+			ChannelID: "thread-boosting-nil",
+		}},
+		Boosters: map[string]*Booster{
+			"userA": {
+				UserID:     "userA",
+				Nick:       "UserA",
+				Mention:    "<@userA>",
+				BoostState: BoostStateTokenTime,
+				StartTime:  time.Now().Add(-1 * time.Minute),
+			},
+			"userB": {
+				UserID:     "userB",
+				Nick:       "UserB",
+				Mention:    "<@userB>",
+				BoostState: BoostStateUnboosted,
+			},
+		},
+	}
+
+	ContractsMutex.Lock()
+	Contracts[contract.ContractHash] = contract
+	ContractsMutex.Unlock()
+	defer func() {
+		ContractsMutex.Lock()
+		delete(Contracts, contract.ContractHash)
+		ContractsMutex.Unlock()
+	}()
+
+	if err := Boosting(client, "guild1", "thread-boosting-nil"); err != nil {
+		t.Fatalf("Boosting returned unexpected error: %v", err)
+	}
+
+	if got := contract.Boosters["userA"].BoostState; got != BoostStateBoosted {
+		t.Fatalf("expected userA state BoostStateBoosted, got %v", got)
+	}
+	if got := contract.currentBoosterID(); got != "userB" {
+		t.Fatalf("expected current booster to advance to userB, got %q", got)
+	}
+	if got := contract.Boosters["userB"].BoostState; got != BoostStateTokenTime {
+		t.Fatalf("expected userB state BoostStateTokenTime, got %v", got)
+	}
+}

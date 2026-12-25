@@ -2215,13 +2215,17 @@ func Boosting(client dc.Client, guildID string, channelID string) error {
 	foundActiveBooster := false
 	var firstUnboosted = -1
 	for i := range contract.Order {
-		if contract.Boosters[contract.Order[i]].BoostState == BoostStateTokenTime {
+		b := contract.Boosters[contract.Order[i]]
+		if b == nil {
+			continue
+		}
+		if b.BoostState == BoostStateTokenTime {
 			contract.setCurrentBoosterByIndex(i)
 			foundActiveBooster = true
-		} else if foundActiveBooster && contract.Boosters[contract.Order[i]].BoostState == BoostStateTokenTime {
-			contract.Boosters[contract.Order[i]].BoostState = BoostStateUnboosted
+		} else if foundActiveBooster && b.BoostState == BoostStateTokenTime {
+			b.BoostState = BoostStateUnboosted
 		}
-		if firstUnboosted == -1 && contract.Boosters[contract.Order[i]].BoostState == BoostStateUnboosted {
+		if firstUnboosted == -1 && b.BoostState == BoostStateUnboosted {
 			firstUnboosted = i
 		}
 	}
@@ -2232,7 +2236,11 @@ func Boosting(client dc.Client, guildID string, channelID string) error {
 
 	allBoosted := true
 	for _, id := range contract.Order {
-		if contract.Boosters[id].BoostState != BoostStateBoosted {
+		b := contract.Boosters[id]
+		if b == nil {
+			continue
+		}
+		if b.BoostState != BoostStateBoosted {
 			allBoosted = false
 			break
 		}
@@ -2249,13 +2257,15 @@ func Boosting(client dc.Client, guildID string, channelID string) error {
 	} else {
 		nextID := contract.currentBoosterID()
 		nextBooster := contract.Boosters[nextID]
-		nextBooster.BoostState = BoostStateTokenTime
-		nextBooster.StartTime = time.Now()
-		if nextID == contract.Banker.BoostingSinkUserID {
-			nextBooster.TokensReceived = 0 // reset these
-		}
-		if contract.BoostOrder == ContractOrderTVal {
-			reorderBoosters(contract)
+		if nextBooster != nil {
+			nextBooster.BoostState = BoostStateTokenTime
+			nextBooster.StartTime = time.Now()
+			if nextID == contract.Banker.BoostingSinkUserID {
+				nextBooster.TokensReceived = 0 // reset these
+			}
+			if contract.BoostOrder == ContractOrderTVal {
+				reorderBoosters(contract)
+			}
 		}
 	}
 
