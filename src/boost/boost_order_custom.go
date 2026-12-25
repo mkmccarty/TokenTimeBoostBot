@@ -2652,6 +2652,9 @@ func BuildBoostOrderPreviewMessage(contract *Contract) (dc.Message, error) {
 		displayOrder = contract.OriginalBoostOrder
 		showingOriginal = true
 	}
+	if displayOrder == ContractOrderOptimized {
+		return BuildWonkyOptimizedPreviewMessage(contract, showingOriginal)
+	}
 	orderName := "Custom Boost Order"
 	if displayOrder != ContractOrderCustom {
 		if int(displayOrder) < len(contractOrderNames) {

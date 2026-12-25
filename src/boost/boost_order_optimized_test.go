@@ -169,3 +169,68 @@ func TestGetBoostOrderString_WonkyLink(t *testing.T) {
 		t.Errorf("signup getBoostOrderString() = %q, want %q", got, wonkyOptimizedOrderLink)
 	}
 }
+
+func TestBuildWonkyOptimizedTableData_AndPreview(t *testing.T) {
+	contract := &Contract{
+		ContractID:      "test-contract",
+		CoopID:          "test-coop",
+		ContractHash:    "hash123",
+		BoostOrder:      ContractOrderOptimized,
+		State:           ContractStateSignup,
+		MinutesPerToken: 10,
+		Order:           []string{"u1", "u2"},
+		Boosters: map[string]*Booster{
+			"u1": {
+				UserID:       "u1",
+				Nick:         "Alice",
+				TECount:      100,
+				IHRRate:      DefaultLeggyIHR,
+				TokensWanted: 4,
+				FuzzyOffset:  DefaultLeggyIHR * 0.02,
+				ArtifactSet: ArtifactSet{
+					Artifacts: []ei.Artifact{{Type: "Deflector", Quality: "T4E"}},
+					LayRate:   12.0,
+					ShipRate:  12.0,
+				},
+			},
+			"u2": {
+				UserID:       "u2",
+				Nick:         "Bob",
+				TECount:      50,
+				IHRRate:      DefaultLeggyIHR,
+				TokensWanted: 5,
+			},
+		},
+	}
+
+	cols, rows, usedFallback := buildWonkyOptimizedTableData(contract)
+	if len(cols) != 9 {
+		t.Fatalf("expected 9 columns, got %d", len(cols))
+	}
+	if len(rows) != 2 {
+		t.Fatalf("expected 2 rows, got %d", len(rows))
+	}
+	if !usedFallback {
+		t.Errorf("expected usedFallback=true because Bob has no saved artifacts")
+	}
+	if rows[0].Cells[5].Text != "3.00/t" {
+		t.Errorf("Alice Rate/Tok = %q, want 3.00/t", rows[0].Cells[5].Text)
+	}
+	if rows[0].Cells[6].Text != "T4E (7)" {
+		t.Errorf("Alice Defl = %q, want T4E (7)", rows[0].Cells[6].Text)
+	}
+	if !strings.HasSuffix(rows[1].Cells[3].Text, "*") {
+		t.Errorf("Bob Deliv should end with * for fallback, got %q", rows[1].Cells[3].Text)
+	}
+	if rows[1].Cells[4].Text != "5+" {
+		t.Errorf("last booster Tok = %q, want 5+", rows[1].Cells[4].Text)
+	}
+
+	msg, err := BuildBoostOrderPreviewMessage(contract)
+	if err != nil {
+		t.Fatalf("BuildBoostOrderPreviewMessage returned error: %v", err)
+	}
+	if len(msg.Files) != 1 || msg.Files[0].Name != "boost_order.png" {
+		t.Errorf("expected boost_order.png attachment, got %d files", len(msg.Files))
+	}
+}
