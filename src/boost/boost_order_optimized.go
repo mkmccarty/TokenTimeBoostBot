@@ -3,11 +3,15 @@
 package boost
 
 import (
+	"bytes"
 	"fmt"
 	"math"
 	"math/rand/v2"
 	"sort"
+	"strings"
 
+	"github.com/mkmccarty/TokenTimeBoostBot/src/bottools"
+	"github.com/mkmccarty/TokenTimeBoostBot/src/dc"
 	"github.com/mkmccarty/TokenTimeBoostBot/src/ei"
 )
 
@@ -265,4 +269,197 @@ func reorderBoostersOptimized(contract *Contract, signupRank map[string]int) {
 		}
 	}
 	contract.Order = newOrder
+}
+
+func optimizedDeflectorLabel(b *Booster) string {
+	if b == nil {
+		return "None (-1)"
+	}
+	if !hasSavedDeliveryArtifact(b) {
+		return "T4C* (5)"
+	}
+	for _, a := range b.ArtifactSet.Artifacts {
+		if a.Type == "Deflector" {
+			tier := optimizedDeflectorTier(b)
+			switch a.Quality {
+			case "T4L", "T4E":
+				return fmt.Sprintf("%s (%d)", a.Quality, tier)
+			case "T3R":
+				return fmt.Sprintf("T3R→T4C (%d)", tier)
+			default:
+				return fmt.Sprintf("%s (%d)", a.Quality, tier)
+			}
+		}
+	}
+	return "None (-1)"
+}
+
+func optimizedRoleLabel(b *Booster) string {
+	switch getBoosterRolePriority(b) {
+	case RolePrioritySIAB:
+		return "SIAB"
+	case RolePriorityHelper:
+		return "Helper"
+	case RolePriorityQuant:
+		return "Quant"
+	default:
+		return "Main"
+	}
+}
+
+// buildWonkyOptimizedTableData builds columns and rows displaying all Wonky Optimized Ordering sort details.
+func buildWonkyOptimizedTableData(contract *Contract) ([]TableImageColumn, []TableImageRow, bool) {
+	columns := []TableImageColumn{
+		{Label: "#", Align: bottools.StringAlignRight},
+		{Label: "Player", Align: bottools.StringAlignLeft},
+		{Label: "Role", Align: bottools.StringAlignLeft},
+		{Label: "Deliv", Align: bottools.StringAlignRight},
+		{Label: "Tok", Align: bottools.StringAlignRight},
+		{Label: "Rate/Tok", Align: bottools.StringAlignRight},
+		{Label: "Defl (Tier)", Align: bottools.StringAlignLeft},
+		{Label: "Fuzzy IHR", Align: bottools.StringAlignRight},
+		{Label: "TE", Align: bottools.StringAlignRight},
+	}
+
+	usedFallback := false
+	rows := make([]TableImageRow, 0, len(contract.Order))
+	lastIdx := len(contract.Order) - 1
+
+	for i, id := range contract.Order {
+		b := contract.Boosters[id]
+		if b == nil {
+			continue
+		}
+		isFallback := !hasSavedDeliveryArtifact(b) && b.ArtifactSet.LayRate <= 0 && b.ArtifactSet.ShipRate <= 0
+		if isFallback {
+			usedFallback = true
+		}
+
+		rate := optimizedBoosterDeliveryRate(b)
+		delivStr := fmt.Sprintf("%.2f", rate)
+		if isFallback {
+			delivStr += "*"
+		}
+
+		tok := b.TokensWanted
+		tokStr := fmt.Sprintf("%d", tok)
+		if i == lastIdx {
+			tokStr = fmt.Sprintf("%d+", tok)
+		}
+
+		ratioStr := fmt.Sprintf("%.2f/t", smithRatio(rate, tok))
+
+		baseIHR := b.IHRRate
+		if baseIHR <= 0 {
+			baseIHR = DefaultLeggyIHR
+		}
+		sortedIHR := baseIHR + b.FuzzyOffset
+		ihrMult := sortedIHR / DefaultLeggyIHR
+		var ihrStr string
+		if b.FuzzyOffset != 0 {
+			offsetMult := b.FuzzyOffset / DefaultLeggyIHR
+			ihrStr = fmt.Sprintf("%.2fx (%+.2fx)", ihrMult, offsetMult)
+		} else {
+			ihrStr = fmt.Sprintf("%.2fx", ihrMult)
+		}
+
+		teStr := fmt.Sprintf("%d", max(b.TECount, 0))
+
+		rows = append(rows, TableImageRow{
+			Cells: []TableImageCell{
+				{Text: fmt.Sprintf("%d", i+1)},
+				{Text: b.DisplayName()},
+				{Text: optimizedRoleLabel(b)},
+				{Text: delivStr},
+				{Text: tokStr},
+				{Text: ratioStr},
+				{Text: optimizedDeflectorLabel(b)},
+				{Text: ihrStr},
+				{Text: teStr},
+			},
+		})
+	}
+
+	return columns, rows, usedFallback
+}
+
+// RenderWonkyOptimizedTableImage renders a PNG table image showing all sorting details
+// for Wonky Optimized Ordering.
+func RenderWonkyOptimizedTableImage(contract *Contract) ([]byte, error) {
+	columns, rows, _ := buildWonkyOptimizedTableData(contract)
+	return RenderTableImage(columns, rows)
+}
+
+// BuildWonkyOptimizedPreviewMessage creates the ⚙️ preview message for Wonky Optimized Ordering.
+func BuildWonkyOptimizedPreviewMessage(contract *Contract, showingOriginal bool) (dc.Message, error) {
+	if contract == nil {
+		return dc.Message{}, fmt.Errorf("contract is nil")
+	}
+
+	columns, rows, usedFallback := buildWonkyOptimizedTableData(contract)
+	imgBytes, err := RenderTableImage(columns, rows)
+	if err != nil {
+		return dc.Message{}, err
+	}
+
+	mpt := optimizedMinutesPerToken(contract)
+	var headerSb strings.Builder
+	if showingOriginal {
+		fmt.Fprintf(&headerSb, "## ⚙️ Boost Order: **%s** *(Original Sort Order; contract is now in Sign-up)*\n", wonkyOptimizedOrderLink)
+	} else {
+		fmt.Fprintf(&headerSb, "## ⚙️ Boost Order: **%s**\n", wonkyOptimizedOrderLink)
+	}
+	fmt.Fprintf(&headerSb, "**Contract:** `%s` | **Coop:** `%s` | **Eff. Token Time:** `%.2f min/tok` *(10m farm + %dm timer)*\n",
+		contract.ContractID, contract.CoopID, mpt, contract.MinutesPerToken)
+	headerSb.WriteString("**Hierarchy:**\n")
+	headerSb.WriteString("-# **(1)** Role (`SIAB → Main → Helper → Quant`)\n")
+	headerSb.WriteString("-# **(2)** Smith's Rule (`Delivery Rate / Optimal Tokens`)\n")
+	headerSb.WriteString("-# **(3)** Deflector Tier (`T4L = T4E`, `T3R = T4C`)\n")
+	headerSb.WriteString("-# **(4)** Fuzzy IHR (`±6%` random offset)\n")
+	headerSb.WriteString("-# **(5)** Sign-up Order\n")
+	if usedFallback {
+		headerSb.WriteString("-# `*` Fallback artifacts (`T4C` defl, `T3E` metr, `T4R` comp, `T2E` guss)\n")
+	}
+
+	components := []dc.LayoutComponent{
+		dc.TextDisplay{Content: headerSb.String()},
+	}
+
+	var files []dc.File
+	if len(imgBytes) > 0 {
+		components = append(components, dc.MediaGallery{
+			Items: []dc.MediaItem{{URL: "attachment://boost_order.png"}},
+		})
+		files = []dc.File{{
+			Name:        "boost_order.png",
+			ContentType: "image/png",
+			Reader:      bytes.NewReader(imgBytes),
+		}}
+	}
+
+	components = append(components, dc.ActionRow{
+		Components: []dc.InteractiveComponent{
+			dc.Button{
+				Label:    "Refresh",
+				Style:    dc.ButtonSecondary,
+				CustomID: "rc_#refresh#" + contract.ContractHash,
+				Emoji:    &dc.Emoji{Name: "🔄"},
+			},
+			dc.Button{
+				Label:    "Keep",
+				Style:    dc.ButtonSecondary,
+				CustomID: "rc_#keep#" + contract.ContractHash,
+			},
+			dc.Button{
+				Label:    "Dismiss",
+				Style:    dc.ButtonDanger,
+				CustomID: "rc_#dismiss#" + contract.ContractHash,
+			},
+		},
+	})
+
+	return dc.Message{
+		Components: components,
+		Files:      files,
+	}, nil
 }
