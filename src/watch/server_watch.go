@@ -369,10 +369,7 @@ func handleServerWatchTest(client dc.Client, e *dc.CommandEvent, guildID string)
 				teOverride = append(teOverride, float64(*opts.TEOverride))
 			}
 			estimateText := getServerContractEstimateString(contractID, opts.IncludeLeggy, teOverride)
-			if _, sendErr := client.SendMessage(w.ChannelID, dc.Message{
-				Content:        estimateText,
-				SuppressEmbeds: true,
-			}); sendErr != nil {
+			if _, sendErr := client.SendMessage(w.ChannelID, buildServerContractMessage(estimateText)); sendErr != nil {
 				fmt.Fprintf(&results, "- **contracts** (<#%s>): failed to send (`%v`).\n", w.ChannelID, sendErr)
 				continue
 			}
@@ -527,6 +524,15 @@ func sampleTestEvents(includeUltra bool) []ei.EggEvent {
 		}}, events...)
 	}
 	return events
+}
+
+func buildServerContractMessage(estimateText string) dc.Message {
+	return dc.Message{
+		Components: []dc.LayoutComponent{
+			dc.TextDisplay{Content: estimateText},
+		},
+		SuppressEmbeds: true,
+	}
 }
 
 func getServerContractEstimateString(contractID string, includeLeggy bool, teOverride []float64) string {
@@ -813,10 +819,7 @@ func checkServerWatchesWithCache(client dc.Client, newEggs map[string]bool, cach
 					teOverride = append(teOverride, float64(*opts.TEOverride))
 				}
 				estimateText := getServerContractEstimateString(c.ID, opts.IncludeLeggy, teOverride)
-				if _, sendErr := client.SendMessage(w.ChannelID, dc.Message{
-					Content:        estimateText,
-					SuppressEmbeds: true,
-				}); sendErr != nil {
+				if _, sendErr := client.SendMessage(w.ChannelID, buildServerContractMessage(estimateText)); sendErr != nil {
 					log.Printf("server watch: failed to send contract %s to guild %s channel %s: %v", c.ID, w.GuildID, w.ChannelID, sendErr)
 					continue
 				}
