@@ -1,4 +1,4 @@
-// Wonky Optimized Order — Smith's rule boost ordering and optimal token count solver.
+// Wonky Optimized Ordering — Smith's rule boost ordering and optimal token count solver.
 // Reference: https://discord.com/channels/455380663013736479/1143650799277330523/1585376399303114947
 package boost
 
@@ -13,7 +13,7 @@ import (
 
 const (
 	wonkyOptimizedOrderURL  = "https://discord.com/channels/455380663013736479/1143650799277330523/1585376399303114947"
-	wonkyOptimizedOrderLink = "[Wonky Optimized Order](" + wonkyOptimizedOrderURL + ")"
+	wonkyOptimizedOrderLink = "[Wonky Optimized Ordering](" + wonkyOptimizedOrderURL + ")"
 	optimizedMaxRounds      = 5
 	optimizedBaseFarmMin    = 10.0 // ~1 token per 10 minutes from gifts/videos
 	optimizedZeroTokDivisor = 0.5  // avoid division by zero when sorting 0-token players

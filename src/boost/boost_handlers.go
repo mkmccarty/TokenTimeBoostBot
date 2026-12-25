@@ -254,7 +254,7 @@ func getSignupContractSettings(channelID string, hashID string, thread bool) (st
 					Default:     contract.BoostOrder == ContractOrderIHRFuzzy,
 				},
 				{
-					Label:       "Wonky Optimized Order",
+					Label:       "Wonky Optimized Ordering",
 					Description: "Delivery rate per optimal token count (Smith's rule)",
 					Value:       "optimized",
 					Emoji:       ei.GetBotComponentEmoji("elr"),
