@@ -627,13 +627,13 @@ func allowedOnDay(slot eventSlot, day int, idx *eventHistoryIndex, cfg PredictCo
 
 func computeForecastSeed(refDay int, idx *eventHistoryIndex) uint64 {
 	h := fnv.New64a()
-	fmt.Fprintf(h, "ref:%d|", refDay)
+	_, _ = fmt.Fprintf(h, "ref:%d|", refDay)
 	for s := eventSlot(0); s < numEventSlots; s++ {
-		fmt.Fprintf(h, "%d:", s)
+		_, _ = fmt.Fprintf(h, "%d:", s)
 		for _, d := range idx.slotDays[s] {
-			fmt.Fprintf(h, "%d,", d)
+			_, _ = fmt.Fprintf(h, "%d,", d)
 		}
-		h.Write([]byte{';'})
+		_, _ = h.Write([]byte{';'})
 	}
 	return h.Sum64()
 }
