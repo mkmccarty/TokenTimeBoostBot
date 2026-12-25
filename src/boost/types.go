@@ -69,7 +69,7 @@ var contractOrderNames = []string{
 	"Boosting IHR",          // ContractOrderIHR
 	"Fuzzy IHR",             // ContractOrderIHRFuzzy
 	"Custom",                // ContractOrderCustom
-	"Wonky Optimized Ordering", // ContractOrderOptimized
+	"Wonky Optimized", // ContractOrderOptimized
 }
 
 var contractFlagNames = []struct {
