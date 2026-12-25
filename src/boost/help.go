@@ -59,7 +59,7 @@ func GetAttributions() *dc.Embed {
 	var toolsBuilder strings.Builder
 	toolsBuilder.WriteString("• **carpet-wasmegg**: Thanks to the [carpet-wasmegg GitHub repository](https://github.com/carpetsage/egg) for contract data, schemas, and community tools.\n")
 	toolsBuilder.WriteString("• **staabmia**: Thanks to [staabmia's sites](https://srsandbox-staabmia.netlify.app/) for stone calculation and sandbox tools.\n")
-	toolsBuilder.WriteString("• **Wonky**: Thanks to the Wonky developers for their collaboration.")
+	toolsBuilder.WriteString("• **Wonky**: Thanks to the Wonky developers for their collaboration, including the " + wonkyOptimizedOrderLink + " design (Smith's rule delivery-per-token ordering and optimal token count calculations).")
 
 	fields = append(fields, dc.EmbedField{
 		Name:   "Community Tools & Projects",
