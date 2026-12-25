@@ -160,6 +160,8 @@ func classifyBoostOrder(r contractRunRecord) BoostOrderCategory {
 		return OrderCatTE
 	case ContractOrderIHR, ContractOrderIHRFuzzy:
 		return OrderCatIHR
+	case ContractOrderOptimized:
+		return OrderCatELR
 	case ContractOrderCustom:
 		return OrderCatCustom
 	default:

@@ -1003,6 +1003,29 @@ func HandleContractSettingsReactions(client dc.Client, e *dc.ComponentEvent) {
 			for _, item := range usersToRefresh {
 				updateContractFarmerTE(client, item.userID, item.booster, contract)
 			}
+		case "optimized":
+			type userToRefresh struct {
+				userID  string
+				booster *Booster
+			}
+			contract.BoostOrder = ContractOrderOptimized
+			usersToRefresh := make([]userToRefresh, 0, len(contract.Boosters))
+			for userID, b := range contract.Boosters {
+				b.ArtifactSet = getUserArtifacts(userID, nil)
+				rate, logStr := CalculateIHRRateFromDB(userID)
+				if rate < DefaultLeggyIHR {
+					rate = DefaultLeggyIHR
+				}
+				b.IHRRate = rate
+				b.IHRCalcLog = logStr
+
+				if b.IHRRate <= DefaultLeggyIHR {
+					usersToRefresh = append(usersToRefresh, userToRefresh{userID: userID, booster: b})
+				}
+			}
+			for _, item := range usersToRefresh {
+				updateContractFarmerTE(client, item.userID, item.booster, contract)
+			}
 		default:
 			if strings.HasPrefix(values[0], "custom_g:") {
 				name := strings.TrimPrefix(values[0], "custom_g:")

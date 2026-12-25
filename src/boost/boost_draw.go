@@ -714,6 +714,15 @@ func getSortRate(contract *Contract, b *Booster, includeTokenAsk bool, tvalByUse
 		if contract.BoostOrder == ContractOrderELR {
 			parts = append(parts, fmt.Sprintf("**ELR:%2.3f**", b.ArtifactSet.LayRate))
 		}
+		if contract.BoostOrder == ContractOrderOptimized {
+			rate := optimizedBoosterDeliveryRate(b)
+			tok := b.TokensWanted
+			if len(contract.Order) > 0 && contract.Order[len(contract.Order)-1] == b.UserID {
+				parts = append(parts, fmt.Sprintf("**%d+t %2.2f/t**", tok, smithRatio(rate, tok)))
+			} else {
+				parts = append(parts, fmt.Sprintf("**%dt %2.2f/t**", tok, smithRatio(rate, tok)))
+			}
+		}
 		if includeTokenAsk && contract.BoostOrder == ContractOrderTokenAsk {
 			parts = append(parts, fmt.Sprintf("**Ask:%d**", b.TokensWanted))
 		}
