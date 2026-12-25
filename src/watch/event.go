@@ -15,7 +15,7 @@ import (
 func GetSlashEventCommand(cmd string) *dc.Command {
 	return &dc.Command{
 		Name:        cmd,
-		Description: "Show Egg, Inc. events for today, last occurrences, or a past date.",
+		Description: "Show Egg, Inc. events for today, last occurrences, past history, or future forecasts.",
 		Contexts: []dc.InteractionContext{
 			dc.ContextGuild,
 			dc.ContextBotDM,
@@ -48,12 +48,17 @@ func GetSlashEventCommand(cmd string) *dc.Command {
 			},
 			dc.SubCommand{
 				Name:        "history",
-				Description: "Look up Egg, Inc. events for a date or holiday (since 2020-01-01).",
+				Description: "Look up past Egg, Inc. events (since 2020-01-01) or forecast a future date.",
 				Options: []dc.Option{
 					dc.StringOption{
 						Name:        "date",
-						Description: "YYYY-MM-DD (since 2020-01-01), holiday + year (e.g. \"Egg Day 26\"), or \"help\".",
-						Required:    true,
+						Description: "YYYY-MM-DD, holiday + year, \"next 7 days\", \"next wed\", or \"help\".",
+						Required:    false,
+					},
+					dc.BoolOption{
+						Name:        "help",
+						Description: "Show supported date formats, source data details, and forecast model notes.",
+						Required:    false,
 					},
 				},
 			},
@@ -93,8 +98,9 @@ func handleEventToday(e *dc.CommandEvent) {
 }
 
 func handleEventHistory(e *dc.CommandEvent) {
+	showHelp, _ := e.OptBool("help")
 	rawDate, _ := e.OptString("date")
-	if strings.EqualFold(strings.TrimSpace(rawDate), "help") {
+	if showHelp || strings.TrimSpace(rawDate) == "" || strings.EqualFold(strings.TrimSpace(rawDate), "help") {
 		_ = e.Respond(dc.Message{
 			Content:   formatSupportedHolidaysHelp(),
 			Ephemeral: true,
@@ -102,10 +108,40 @@ func handleEventHistory(e *dc.CommandEvent) {
 		return
 	}
 
+	now := time.Now().UTC()
+	currentEventDay := currentPacificEventDate(now)
+
+	if startDate, days, relLabel, matched, relErr := parseRelativeForecastQuery(rawDate, currentEventDay); matched {
+		if relErr != nil {
+			_ = e.Respond(dc.Message{
+				Content:   fmt.Sprintf("Could not parse forecast range %q: %v.", rawDate, relErr),
+				Ephemeral: true,
+			})
+			return
+		}
+		_ = e.Defer(false)
+		if days == 1 {
+			forecast, err := ForecastEventDate(startDate, now)
+			if err != nil {
+				_ = e.Followup(dc.Message{Content: fmt.Sprintf("Could not generate forecast for **%s**: %v", relLabel, err)})
+				return
+			}
+			_ = e.Followup(dc.Message{Content: formatForecastMessage(forecast, relLabel)})
+			return
+		}
+		forecasts, err := ForecastEventRange(startDate, days, now)
+		if err != nil {
+			_ = e.Followup(dc.Message{Content: fmt.Sprintf("Could not generate forecast for **%s**: %v", relLabel, err)})
+			return
+		}
+		_ = e.Followup(dc.Message{Content: formatForecastRangeMessage(forecasts, relLabel)})
+		return
+	}
+
 	targetDate, label, err := parseEventHistoryDate(rawDate)
 	if err != nil {
 		_ = e.Respond(dc.Message{
-			Content:   fmt.Sprintf("Could not parse date %q. Use `YYYY-MM-DD`, a holiday with a 2- or 4-digit year (e.g. `Egg Day 2026`, `Christmas 25`), or `help` to list supported holidays.", rawDate),
+			Content:   fmt.Sprintf("Could not parse date %q. Use `YYYY-MM-DD`, a holiday + year (e.g. `Egg Day 2026`), `next 7 days`, `next wed`, or `help:true`.", rawDate),
 			Ephemeral: true,
 		})
 		return
@@ -116,6 +152,29 @@ func handleEventHistory(e *dc.CommandEvent) {
 		_ = e.Respond(dc.Message{
 			Content:   fmt.Sprintf("Event history is only available starting from **2020-01-01** (requested **%s**).", label),
 			Ephemeral: true,
+		})
+		return
+	}
+
+	if utcDayNumber(targetDate) > utcDayNumber(currentEventDay) {
+		offset := utcDayNumber(targetDate) - utcDayNumber(currentEventDay)
+		if offset > maxForecastHorizonDays {
+			_ = e.Respond(dc.Message{
+				Content:   fmt.Sprintf("Future event forecasts are limited to **%d days** ahead (requested **%s**, %d days ahead).", maxForecastHorizonDays, label, offset),
+				Ephemeral: true,
+			})
+			return
+		}
+
+		_ = e.Defer(false)
+
+		forecast, err := ForecastEventDate(targetDate, now)
+		if err != nil {
+			_ = e.Followup(dc.Message{Content: fmt.Sprintf("Could not generate forecast for **%s**: %v", label, err)})
+			return
+		}
+		_ = e.Followup(dc.Message{
+			Content: formatForecastMessage(forecast, label),
 		})
 		return
 	}

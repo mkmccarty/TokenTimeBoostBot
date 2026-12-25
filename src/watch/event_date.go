@@ -270,10 +270,10 @@ func formatSupportedHolidaysHelp() string {
 	sort.Strings(names)
 
 	var sb strings.Builder
-	sb.WriteString("**`/event history` Date Formats** (records start `2020-01-01`)\n")
-	sb.WriteString("- Exact date: `YYYY-MM-DD` (e.g. `2024-11-05`)\n")
-	sb.WriteString("- Holiday + 2- or 4-digit year (e.g. `Egg Day 2026`, `Egg Day 25`, `fawkes day 22`)\n")
-	sb.WriteString("- Lunar/lunisolar holidays are supported for `2020`–`2027`.\n\n")
+	sb.WriteString("**`/event history`** (`2020-01-01` to `+400d`)\n")
+	sb.WriteString("- `YYYY-MM-DD`, holiday + year (lunar `2020–2027`), `next 7 days`, `next wed`, or `help:true`.\n")
+	sb.WriteString("- **Forecasts:** Adapted from [Egg Event Lab](<" + eggEventLabURL + ">) ([src](<https://github.com/BroadSword13/Egg-Event-Prediction>)), using BoostBot's local history (9:00 AM PT, 3k simulated runs).\n")
+	sb.WriteString("- **Diffs vs. v0.7:** 180d exp. recency decay on daily pools (not step bands), 15% Markov transition blend, and live `ei-events.json`.\n\n")
 	sb.WriteString("**Supported Holidays:**\n")
 	sb.WriteString(strings.Join(names, ", "))
 	return sb.String()
