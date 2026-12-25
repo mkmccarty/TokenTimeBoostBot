@@ -776,12 +776,17 @@ func seedNotifiedIDs(watchType string) []string {
 	return ids
 }
 
+var serverWatchCheckMu sync.Mutex
+
 // checkServerWatches evaluates all configured server watches and posts notifications to their channels.
 func checkServerWatches(client dc.Client, newEggs map[string]bool) {
 	checkServerWatchesWithCache(client, newEggs, newWatchImageCache())
 }
 
 func checkServerWatchesWithCache(client dc.Client, newEggs map[string]bool, cache *watchImageCache) {
+	serverWatchCheckMu.Lock()
+	defer serverWatchCheckMu.Unlock()
+
 	watches, err := guildstate.GetAllServerWatches()
 	if err != nil {
 		log.Printf("server watch: failed to load server watches: %v", err)
