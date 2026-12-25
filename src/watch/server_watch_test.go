@@ -273,11 +273,17 @@ func TestCheckServerWatchesNotificationsAndDedup(t *testing.T) {
 		switch chID {
 		case contractsChan:
 			gotContracts++
-			if !strings.Contains(msg.Content, "Leggy set 200 TE") {
-				t.Errorf("expected TE override 200 in contract estimate, got:\n%s", msg.Content)
+			var contractText string
+			if len(msg.Components) == 1 {
+				if td, ok := msg.Components[0].(dc.TextDisplay); ok {
+					contractText = td.Content
+				}
 			}
-			if !strings.Contains(msg.Content, "Leggy Set:") {
-				t.Errorf("expected Leggy Set in contract estimate, got:\n%s", msg.Content)
+			if !strings.Contains(contractText, "Leggy set 200 TE") {
+				t.Errorf("expected TE override 200 in contract estimate, got components=%+v content=%q", msg.Components, msg.Content)
+			}
+			if !strings.Contains(contractText, "Leggy Set:") {
+				t.Errorf("expected Leggy Set in contract estimate, got:\n%s", contractText)
 			}
 		case colleggtiblesChan:
 			gotColleggtibles++

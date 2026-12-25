@@ -1090,6 +1090,12 @@ func renderCoopStatusStonesWithTable(channelID string, contractID string, coopSt
 			addLegend("🎣")
 		}
 
+		if as.numSilos != 10 && as.permitLevel == 1 {
+			needLegend = true
+			notes += "🫙"
+			addLegend("🫙")
+		}
+
 		if soloName != "" {
 			for _, d := range as.soloData {
 				//log.Print(d)
@@ -1221,7 +1227,7 @@ func renderCoopStatusStonesWithTable(channelID string, contractID string, coopSt
 				}
 				imgCells = append(imgCells, TableImageCell{Text: bestStr})
 			}
-			noteStr := notes
+			noteStr := strings.ReplaceAll(notes, "🫙", "")
 			if len(as.collegg) > 0 {
 				if noteStr != "" {
 					noteStr = strings.Join(as.collegg, ",") + "," + noteStr
@@ -1229,7 +1235,11 @@ func renderCoopStatusStonesWithTable(channelID string, contractID string, coopSt
 					noteStr = strings.Join(as.collegg, ",")
 				}
 			}
-			imgCells = append(imgCells, TableImageCell{Text: noteStr})
+			noteCell := TableImageCell{Text: noteStr}
+			if as.numSilos != 10 && as.permitLevel == 1 {
+				noteCell.TrailingIconName = "silo"
+			}
+			imgCells = append(imgCells, noteCell)
 			imageRows = append(imageRows, TableImageRow{Cells: imgCells})
 
 			if !isDeparted {
