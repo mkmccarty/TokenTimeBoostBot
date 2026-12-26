@@ -1237,7 +1237,33 @@ func TestEnlightenmentDaysMenuInPlannerDialog(t *testing.T) {
 	}
 }
 
+func ensureTestMissionDuration(t *testing.T, ship ei.MissionInfo_Spaceship, dur ei.MissionInfo_DurationType, seconds float64) {
+	t.Helper()
+	prevMap := ei.MissionDurationParams[ship]
+	if prevMap != nil {
+		prev, existed := prevMap[dur]
+		if !existed || prev.Seconds <= 0 {
+			prevMap[dur] = ei.AfxMissionDuration{DurationType: dur.String(), Seconds: seconds}
+			t.Cleanup(func() {
+				if existed {
+					prevMap[dur] = prev
+				} else {
+					delete(prevMap, dur)
+				}
+			})
+		}
+		return
+	}
+	ei.MissionDurationParams[ship] = map[ei.MissionInfo_DurationType]ei.AfxMissionDuration{
+		dur: {DurationType: dur.String(), Seconds: seconds},
+	}
+	t.Cleanup(func() {
+		delete(ei.MissionDurationParams, ship)
+	})
+}
+
 func TestFueledMissionPadAndNextLaunchProjection(t *testing.T) {
+	ensureTestMissionDuration(t, ei.MissionInfo_HENERPRISE, ei.MissionInfo_SHORT, 86400)
 	dummyEI := "EI1234567890123456"
 	dummyUser := "userFueledPad"
 	backupMaker := ei.NewBackupMaker(dummyEI, dummyUser)
@@ -1313,6 +1339,7 @@ func TestFueledMissionPadAndNextLaunchProjection(t *testing.T) {
 }
 
 func TestFueledMissionFarmIsolation(t *testing.T) {
+	ensureTestMissionDuration(t, ei.MissionInfo_HENERPRISE, ei.MissionInfo_SHORT, 86400)
 	dummyUser := "userPadIsolation"
 	backup := &ei.Backup{
 		Game: &ei.Backup_Game{
