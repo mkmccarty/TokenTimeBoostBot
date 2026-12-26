@@ -1628,7 +1628,54 @@ func sortCustomRemaining(contract *Contract, unselected []string, lines []string
 	for i, item := range items {
 		sorted[i] = item.userID
 	}
+
+	if doFuzzy && criteriaUseDeflSlot(criteria) {
+		contractHash := ""
+		if contract != nil {
+			contractHash = contract.ContractHash
+		}
+		entries := make([]string, 0, len(items))
+		slotCounts := make(map[int]int)
+		for i, item := range items {
+			slotCounts[item.deflSlotScore]++
+			role := "-"
+			artCount := 0
+			if contract != nil {
+				if b := contract.Boosters[item.userID]; b != nil {
+					role, _ = getBoosterRoleString(b)
+					artCount = len(b.ArtifactSet.Artifacts)
+				}
+			}
+			ihr := int64(math.Round(item.ihrSort))
+			entries = append(entries, fmt.Sprintf("%d:%s/%s/s=%d/a=%d/ihr=%d", i, role, item.deflQuality, item.deflSlotScore, artCount, ihr))
+		}
+		log.Printf("sortCustomRemaining CritDeflSlot hash=%s count=%d slots={2:%d,1:%d,0:%d} order=[%s]",
+			contractHash, len(items), slotCounts[2], slotCounts[1], slotCounts[0], strings.Join(entries, " "))
+	}
+
 	return sorted
+}
+
+func criterionUsesDeflSlot(c customCriterion) bool {
+	if c.isConditional {
+		if c.thenCrit != nil && criterionUsesDeflSlot(*c.thenCrit) {
+			return true
+		}
+		if c.hasElse && c.elseCrit != nil && criterionUsesDeflSlot(*c.elseCrit) {
+			return true
+		}
+		return false
+	}
+	return c.critType == CritDeflSlot
+}
+
+func criteriaUseDeflSlot(criteria [4]customCriterion) bool {
+	for _, crit := range criteria {
+		if criterionUsesDeflSlot(crit) {
+			return true
+		}
+	}
+	return false
 }
 
 type customTableColDef struct {
