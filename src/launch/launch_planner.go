@@ -241,6 +241,14 @@ func HandleLaunchPlannerComponent(e *dc.ComponentEvent) {
 		targetID = parts[2]
 	}
 
+	if !isAuthorizedLaunchPlannerTarget(e.UserID(), e.ChannelID(), targetID) {
+		_ = e.Respond(dc.Message{
+			Content:   "You are not authorized to interact with this launch planner.",
+			Ephemeral: true,
+		})
+		return
+	}
+
 	// Apply interactions
 	switch action {
 	case "goal":
@@ -261,10 +269,6 @@ func HandleLaunchPlannerComponent(e *dc.ComponentEvent) {
 		} else {
 			curr := farmerstate.GetMiscSettingFlag(targetID, "launch_planner_dubcap")
 			farmerstate.SetMiscSettingFlag(targetID, "launch_planner_dubcap", !curr)
-		}
-	case "target":
-		if len(e.Values()) > 0 {
-			farmerstate.SetMiscSettingString(targetID, "launch_planner_target", e.Values()[0])
 		}
 	case "enlightenment_days":
 		if len(e.Values()) > 0 {
@@ -292,17 +296,21 @@ func HandleLaunchPlannerComponent(e *dc.ComponentEvent) {
 		return
 	}
 
+	_ = e.DeferUpdate()
+
 	backup, _ := ei.GetFirstContactFromAPI(eggIncID, targetID, true)
 	if backup == nil {
-		_ = e.Respond(dc.Message{
+		_ = e.Followup(dc.Message{
 			Content:   "Unable to refresh game data. Please try again later.",
 			Ephemeral: true,
 		})
 		return
 	}
 
+	farmerstate.SetFarmerBackupDetails(targetID, backup)
+
 	msg := buildPlannerDialog(targetID, backup, "")
-	_ = e.Update(msg)
+	_ = e.EditResponse(msg)
 }
 
 func launchPlannerText() string {
@@ -480,25 +488,12 @@ func buildPlannerDialog(targetID string, backup *ei.Backup, notice string) dc.Me
 	exactFuel := farmerstate.GetMiscSettingFlag(targetID, "launch_planner_exact_fuel")
 	showVirtueShips := farmerstate.GetMiscSettingFlag(targetID, "launch_planner_show_virtue_ships")
 
-	targetLaunchesStr := farmerstate.GetMiscSettingString(targetID, "launch_planner_target")
-	targetLaunches := 9 // Default 9 launches for normal farm (3 full tri-launch cycles)
-	if isVirtueFarm {
-		targetLaunches = 3 // Default 3 launches for virtue farm (1 full tri-launch cycle fits in tank)
-	}
-	if targetLaunchesStr != "" {
-		if val, err := strconv.Atoi(targetLaunchesStr); err == nil && val > 0 {
-			targetLaunches = val
-		}
-	}
-
 	enlightenmentDays := 60
 	if daysStr := farmerstate.GetMiscSettingString(targetID, "launch_planner_enlightenment_days"); daysStr != "" {
 		if d, err := strconv.Atoi(daysStr); err == nil && d > 0 {
 			enlightenmentDays = d
 		}
 	}
-
-	tankLevels := ei.GetFuelTankCapacities()
 
 	var components []dc.LayoutComponent
 	if notice != "" {
@@ -510,7 +505,7 @@ func buildPlannerDialog(targetID string, backup *ei.Backup, notice string) dc.Me
 	farmName := formatEggName(farmEgg)
 	farmEmoji, _ := ei.GetEggEmojiMarkdownIfExists(farmEgg)
 
-	fmt.Fprintf(&header, "# 🚀 Launch Planner & Advisor (alpha)\n**Farmer**: **%s**\n", displayName)
+	fmt.Fprintf(&header, "# 🚀 Launch Planner & Advisor\n**Farmer**: **%s**\n", displayName)
 	if isVirtueFarm {
 		fmt.Fprintf(&header, "**Farm**: %s Path of Virtue (%s)\n", farmEmoji, farmName)
 	} else {
@@ -537,7 +532,7 @@ func buildPlannerDialog(targetID string, backup *ei.Backup, notice string) dc.Me
 	var activeMissions []*ei.MissionInfo
 	if afxDB != nil {
 		for _, m := range afxDB.GetMissionInfos() {
-			if m != nil && m.GetStatus() >= ei.MissionInfo_FUELING && m.GetStatus() <= ei.MissionInfo_ANALYZING {
+			if m != nil && m.GetStatus() >= ei.MissionInfo_EXPLORING && m.GetStatus() <= ei.MissionInfo_ANALYZING {
 				if isVirtueFarm != isVirtueMission(m) {
 					continue
 				}
@@ -676,9 +671,9 @@ func buildPlannerDialog(targetID string, backup *ei.Backup, notice string) dc.Me
 	var fuelSec strings.Builder
 
 	if isVirtueFarm {
-		renderVirtueFuelPlanning(&fuelSec, backup, farmEgg, goal, tankLevels, exactFuel, selectedVirtueShips)
+		renderVirtueFuelPlanning(&fuelSec, backup, farmEgg, goal, exactFuel, selectedVirtueShips)
 	} else {
-		renderNormalFuelPlanning(&fuelSec, backup, farmEgg, goal, targetLaunches, tankLevels, exactFuel, enlightenmentDays)
+		renderNormalFuelPlanning(&fuelSec, backup, farmEgg, goal, exactFuel, enlightenmentDays)
 	}
 
 	// 3. SUNDAY DOUBLE CAPACITY SECTION
@@ -1011,7 +1006,7 @@ func formatFuelAmount(val float64, exact bool) string {
 }
 
 // renderVirtueFuelPlanning renders the fuel advisor for Virtue farms.
-func renderVirtueFuelPlanning(b *strings.Builder, backup *ei.Backup, farmEgg ei.Egg, goal string, tankLevels []float64, exactFuel bool, selectedPool []ei.MissionInfo_Spaceship) {
+func renderVirtueFuelPlanning(b *strings.Builder, backup *ei.Backup, farmEgg ei.Egg, goal string, exactFuel bool, selectedPool []ei.MissionInfo_Spaceship) {
 	b.WriteString("### 🧪 Path of Virtue Fuel Planning\n")
 
 	virtue := backup.GetVirtue()
@@ -1035,7 +1030,10 @@ func renderVirtueFuelPlanning(b *strings.Builder, backup *ei.Backup, farmEgg ei.
 		totalVirtueFuel += f
 	}
 
-	tankUsagePct := (totalVirtueFuel / tankCapacity) * 100
+	tankUsagePct := 0.0
+	if tankCapacity > 0 {
+		tankUsagePct = (totalVirtueFuel / tankCapacity) * 100
+	}
 
 	freeTankSpace := math.Max(0, tankCapacity-totalVirtueFuel)
 	depotArt := ei.GetBotEmojiMarkdown("depot")
@@ -1164,7 +1162,7 @@ func renderVirtueFuelPlanning(b *strings.Builder, backup *ei.Backup, farmEgg ei.
 	var bottleneckEgg ei.Egg
 
 	for _, req := range reqs {
-		if req.Egg == ei.Egg_HUMILITY {
+		if req.Egg == ei.Egg_HUMILITY || req.Amount <= 0 {
 			continue // Ignored as per spec
 		}
 
@@ -1361,7 +1359,7 @@ func renderVirtueFuelPlanning(b *strings.Builder, backup *ei.Backup, farmEgg ei.
 }
 
 // renderNormalFuelPlanning renders the fuel advisor for Standard home farms.
-func renderNormalFuelPlanning(b *strings.Builder, backup *ei.Backup, farmEgg ei.Egg, goal string, targetLaunches int, tankLevels []float64, exactFuel bool, enlightenmentDays int) {
+func renderNormalFuelPlanning(b *strings.Builder, backup *ei.Backup, farmEgg ei.Egg, goal string, exactFuel bool, enlightenmentDays int) {
 	b.WriteString("### ⛽ Fuel Tank Advisor & Launch Planning\n")
 
 	artifacts := backup.GetArtifacts()
@@ -1380,7 +1378,10 @@ func renderNormalFuelPlanning(b *strings.Builder, backup *ei.Backup, farmEgg ei.
 	}
 
 	depotArt := ei.GetBotEmojiMarkdown("depot")
-	tankUsagePct := (totalTankFuel / tankCapacity) * 100
+	tankUsagePct := 0.0
+	if tankCapacity > 0 {
+		tankUsagePct = (totalTankFuel / tankCapacity) * 100
+	}
 
 	fmt.Fprintf(b, "%s **Fuel Tank**: %s / %s (Level %d, %.1f%% full)\n\n",
 		depotArt,
@@ -1431,6 +1432,9 @@ func renderNormalFuelPlanning(b *strings.Builder, backup *ei.Backup, farmEgg ei.
 	var normalRoundingRiskEggs []string
 
 	for _, req := range reqs {
+		if req.Amount <= 0 {
+			continue
+		}
 		eggIdx := int(req.Egg) - 1
 		currentStored := 0.0
 		if eggIdx >= 0 && eggIdx < len(tankFuels) {
@@ -1480,10 +1484,11 @@ func renderNormalFuelPlanning(b *strings.Builder, backup *ei.Backup, farmEgg ei.
 	}
 
 	// FUEL WARNING SECTION
-	launchesRemaining := int(minLaunchesPossible)
 	if minLaunchesPossible == math.MaxFloat64 {
-		launchesRemaining = 0
+		fmt.Fprintf(b, "✅ **Fuel Healthy**: All required fuel for `%s` is provided directly by your current farm!\n", shipName)
+		return
 	}
+	launchesRemaining := int(minLaunchesPossible)
 
 	if launchesRemaining == 0 {
 		fmt.Fprintf(b, "🚨 **CRITICAL FUEL WARNING**: You are **OUT OF FUEL** for `%s`! Tank has insufficient **%s** (%s stored, %s needed per launch). Prestige and refill now!\n",
@@ -1516,64 +1521,102 @@ type enlightenmentPlan struct {
 	fuelPerEgg map[ei.Egg]float64
 }
 
+func buildEnlightenmentTier(ship ei.MissionInfo_Spaceship, name, shortName string, fallbackDays float64, fallbackReqs map[ei.Egg]float64, fallbackTotal float64, ftlMult float64) enlightenmentTier {
+	durDays := fallbackDays * ftlMult
+	if durParam, ok := ei.GetShipMissionParams(ship, ei.MissionInfo_EPIC); ok && durParam.Seconds > 0 {
+		durDays = (durParam.Seconds / 86400.0) * ftlMult
+	}
+
+	fuelReqs := fallbackReqs
+	totalFuel := fallbackTotal
+	if reqs := ei.GetMissionFuels(ship, ei.MissionInfo_EPIC, false); len(reqs) > 0 {
+		fuelReqs = make(map[ei.Egg]float64, len(reqs))
+		totalFuel = 0
+		for _, r := range reqs {
+			fuelReqs[r.Egg] = r.Amount
+			totalFuel += r.Amount
+		}
+	}
+
+	return enlightenmentTier{
+		ship:      ship,
+		name:      name,
+		shortName: shortName,
+		durDays:   durDays,
+		fuelReqs:  fuelReqs,
+		totalFuel: totalFuel,
+	}
+}
+
 func getEnlightenmentTiers(backup *ei.Backup, ftlMult float64) []enlightenmentTier {
+	maxShip := highestUnlockedShip(backup, ei.MissionInfo_HENERPRISE)
 	var tiers []enlightenmentTier
 
-	if hasUnlockedHenliner(backup) {
-		tiers = append(tiers, enlightenmentTier{
-			ship:      ei.MissionInfo_ATREGGIES,
-			name:      "Extended Atreggies Henliner",
-			shortName: "ExLiner",
-			durDays:   4.0 * ftlMult,
-			fuelReqs: map[ei.Egg]float64{
+	if maxShip >= ei.MissionInfo_ATREGGIES {
+		tiers = append(tiers, buildEnlightenmentTier(
+			ei.MissionInfo_ATREGGIES,
+			"Extended Atreggies Henliner",
+			"ExLiner",
+			4.0,
+			map[ei.Egg]float64{
 				ei.Egg_TACHYON:     2e12,
 				ei.Egg_DILITHIUM:   6e12,
 				ei.Egg_ANTIMATTER:  6e12,
 				ei.Egg_DARK_MATTER: 6e12,
 			},
-			totalFuel: 20e12,
-		})
+			20e12,
+			ftlMult,
+		))
 	}
 
-	tiers = append(tiers, enlightenmentTier{
-		ship:      ei.MissionInfo_HENERPRISE,
-		name:      "Extended Henerprise",
-		shortName: "ExHen",
-		durDays:   4.0 * ftlMult,
-		fuelReqs: map[ei.Egg]float64{
-			ei.Egg_TACHYON:     1e12,
-			ei.Egg_DILITHIUM:   3e12,
-			ei.Egg_ANTIMATTER:  3e12,
-			ei.Egg_DARK_MATTER: 3e12,
-		},
-		totalFuel: 10e12,
-	})
+	if maxShip >= ei.MissionInfo_HENERPRISE {
+		tiers = append(tiers, buildEnlightenmentTier(
+			ei.MissionInfo_HENERPRISE,
+			"Extended Henerprise",
+			"ExHen",
+			4.0,
+			map[ei.Egg]float64{
+				ei.Egg_TACHYON:     1e12,
+				ei.Egg_DILITHIUM:   3e12,
+				ei.Egg_ANTIMATTER:  3e12,
+				ei.Egg_DARK_MATTER: 3e12,
+			},
+			10e12,
+			ftlMult,
+		))
+	}
 
-	tiers = append(tiers, enlightenmentTier{
-		ship:      ei.MissionInfo_VOYEGGER,
-		name:      "Extended Voyegger",
-		shortName: "ExVoy",
-		durDays:   3.0 * ftlMult,
-		fuelReqs: map[ei.Egg]float64{
-			ei.Egg_TACHYON:    100e9,
-			ei.Egg_DILITHIUM:  2e12,
-			ei.Egg_ANTIMATTER: 2e12,
-		},
-		totalFuel: 4.1e12,
-	})
+	if maxShip >= ei.MissionInfo_VOYEGGER {
+		tiers = append(tiers, buildEnlightenmentTier(
+			ei.MissionInfo_VOYEGGER,
+			"Extended Voyegger",
+			"ExVoy",
+			3.0,
+			map[ei.Egg]float64{
+				ei.Egg_TACHYON:    100e9,
+				ei.Egg_DILITHIUM:  2e12,
+				ei.Egg_ANTIMATTER: 2e12,
+			},
+			4.1e12,
+			ftlMult,
+		))
+	}
 
-	tiers = append(tiers, enlightenmentTier{
-		ship:      ei.MissionInfo_CHICKFIANT,
-		name:      "Extended Defihent",
-		shortName: "ExDefi",
-		durDays:   2.0 * ftlMult,
-		fuelReqs: map[ei.Egg]float64{
-			ei.Egg_TACHYON:    25e9,
-			ei.Egg_DILITHIUM:  250e9,
-			ei.Egg_ANTIMATTER: 250e9,
-		},
-		totalFuel: 0.525e12,
-	})
+	if maxShip >= ei.MissionInfo_CHICKFIANT || len(tiers) == 0 {
+		tiers = append(tiers, buildEnlightenmentTier(
+			ei.MissionInfo_CHICKFIANT,
+			"Extended Defihent",
+			"ExDefi",
+			2.0,
+			map[ei.Egg]float64{
+				ei.Egg_TACHYON:    25e9,
+				ei.Egg_DILITHIUM:  250e9,
+				ei.Egg_ANTIMATTER: 250e9,
+			},
+			0.525e12,
+			ftlMult,
+		))
+	}
 
 	return tiers
 }
@@ -1873,7 +1916,7 @@ func checkVirtueDubcapFuel(backup *ei.Backup, ship ei.MissionInfo_Spaceship, tar
 
 	for _, req := range reqs {
 		// Humility egg is produced on the Humility farm where launches take place
-		if req.Egg == ei.Egg_HUMILITY {
+		if req.Egg == ei.Egg_HUMILITY || req.Amount <= 0 {
 			continue
 		}
 		stored := getVirtueEggStored(backup, req.Egg)
@@ -1911,7 +1954,7 @@ func checkStandardDubcapFuel(backup *ei.Backup, farmEgg ei.Egg, ship ei.MissionI
 	var missingParts []string
 
 	for _, req := range reqs {
-		if req.Egg == farmEgg {
+		if req.Egg == farmEgg || req.Amount <= 0 {
 			continue
 		}
 		eggIdx := int(req.Egg) - 1
@@ -1970,7 +2013,7 @@ func renderSundayDubcapAdvisor(b *strings.Builder, activeMissions []*ei.MissionI
 	dubcapStart, dubcapEnd := getNextSundayEvent()
 	now := dubcapNowFunc().UTC()
 
-	isCurrentlyActive := now.After(dubcapStart) && now.Before(dubcapEnd)
+	isCurrentlyActive := !now.Before(dubcapStart) && now.Before(dubcapEnd)
 
 	dubcapIcon := ei.GetBotEmojiMarkdown("std_dubcap")
 	if dubcapIcon == "" {
@@ -2003,14 +2046,17 @@ func renderSundayDubcapAdvisor(b *strings.Builder, activeMissions []*ei.MissionI
 	}
 	launchesPossible, _ := getDubcapMissingFuel(backup, farmEgg, isVirtueFarm, dubcapTargetShip, targetSlots)
 
-	exHenSec := 4.0 * 86400 * ftlMult
-	exHenDur := time.Duration(exHenSec) * time.Second
+	extShipSec := 4.0 * 86400
+	if durParam, ok := ei.GetShipMissionParams(dubcapTargetShip, ei.MissionInfo_EPIC); ok && durParam.Seconds > 0 {
+		extShipSec = durParam.Seconds
+	}
+	exHenDur := time.Duration(extShipSec*ftlMult) * time.Second
 	cutoff := dubcapEnd.Add(-exHenDur)
 
 	if cutoff.After(dubcapStart) {
 		wiggleRoom := cutoff.Sub(dubcapStart)
-		fmt.Fprintf(b, "💡 *Double ExLiner window: Launch 1st Extended by <t:%d:t> (<t:%d:R>) to fit a 2nd Dubcap launch (%s wiggle room after start).*\n",
-			cutoff.Unix(), cutoff.Unix(), bottools.FmtDuration(wiggleRoom))
+		fmt.Fprintf(b, "💡 *Double %s window: Launch 1st Extended by <t:%d:t> (<t:%d:R>) to fit a 2nd Dubcap launch (%s wiggle room after start).*\n",
+			dubcapWindowLabel(dubcapTargetShip), cutoff.Unix(), cutoff.Unix(), bottools.FmtDuration(wiggleRoom))
 	}
 
 	if len(activeMissions) == 0 {
@@ -2028,7 +2074,7 @@ func renderSundayDubcapAdvisor(b *strings.Builder, activeMissions []*ei.MissionI
 
 		returnSec := int64(m.GetStartTimeDerived() + m.GetDurationSeconds())
 		if returnSec == 0 && m.GetSecondsRemaining() > 0 {
-			returnSec = time.Now().Unix() + int64(m.GetSecondsRemaining())
+			returnSec = now.Unix() + int64(m.GetSecondsRemaining())
 		}
 		returnTime := time.Unix(returnSec, 0).UTC()
 		isAlreadyLanded := returnSec <= now.Unix()
@@ -2146,7 +2192,7 @@ func renderSundayDubcapAdvisor(b *strings.Builder, activeMissions []*ei.MissionI
 
 var dubcapNowFunc = time.Now
 
-// getNextSundayEvent calculates the next Sunday 9 AM Pacific event window (lasting 48 hours).
+// getNextSundayEvent calculates the active or next Sunday 9 AM Pacific event window (lasting 48 hours).
 func getNextSundayEvent() (start time.Time, end time.Time) {
 	now := dubcapNowFunc().UTC()
 	pacificLoc, err := time.LoadLocation("America/Los_Angeles")
@@ -2155,12 +2201,12 @@ func getNextSundayEvent() (start time.Time, end time.Time) {
 	}
 
 	nowPacific := now.In(pacificLoc)
-	daysUntilSunday := (int(time.Sunday) - int(nowPacific.Weekday()) + 7) % 7
+	daysSinceSunday := int(nowPacific.Weekday())
 
-	targetDate := time.Date(nowPacific.Year(), nowPacific.Month(), nowPacific.Day(), 9, 0, 0, 0, pacificLoc).AddDate(0, 0, daysUntilSunday)
+	targetDate := time.Date(nowPacific.Year(), nowPacific.Month(), nowPacific.Day(), 9, 0, 0, 0, pacificLoc).AddDate(0, 0, -daysSinceSunday)
 	eventEnd := targetDate.Add(48 * time.Hour)
 
-	if nowPacific.After(eventEnd) {
+	if !nowPacific.Before(eventEnd) {
 		targetDate = targetDate.AddDate(0, 0, 7)
 		eventEnd = targetDate.Add(48 * time.Hour)
 	}
@@ -2168,13 +2214,84 @@ func getNextSundayEvent() (start time.Time, end time.Time) {
 	return targetDate.UTC(), eventEnd.UTC()
 }
 
+// collectAllMissions returns a fresh slice combining mission archive and active missions
+// without mutating the backing array of either slice.
+func collectAllMissions(afxDB *ei.ArtifactsDB) []*ei.MissionInfo {
+	if afxDB == nil {
+		return nil
+	}
+	archive := afxDB.GetMissionArchive()
+	infos := afxDB.GetMissionInfos()
+	all := make([]*ei.MissionInfo, 0, len(archive)+len(infos))
+	all = append(all, archive...)
+	all = append(all, infos...)
+	return all
+}
+
+// isAuthorizedLaunchPlannerTarget checks whether actorID is allowed to interact with targetID's launch planner.
+func isAuthorizedLaunchPlannerTarget(actorID, channelID, targetID string) bool {
+	if targetID == "" || actorID == targetID {
+		return true
+	}
+	effectiveID := farmerstate.GetEffectiveUserID(actorID, channelID)
+	if effectiveID == targetID {
+		return true
+	}
+	for _, alt := range farmerstate.GetUserAltsWithSavedEID(effectiveID) {
+		if alt.ID == targetID {
+			return true
+		}
+	}
+	if effectiveID != actorID {
+		for _, alt := range farmerstate.GetUserAltsWithSavedEID(actorID) {
+			if alt.ID == targetID {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// dubcapWindowLabel returns a concise Extended ship label for the Dubcap double-launch window advice.
+func dubcapWindowLabel(ship ei.MissionInfo_Spaceship) string {
+	switch ship {
+	case ei.MissionInfo_ATREGGIES:
+		return "ExLiner"
+	case ei.MissionInfo_HENERPRISE:
+		return "ExHen"
+	default:
+		return "Extended " + getShipDisplayName(ship)
+	}
+}
+
+// highestUnlockedShip returns the highest ship tier present in the player's mission history,
+// or fallback when no missions exist.
+func highestUnlockedShip(backup *ei.Backup, fallback ei.MissionInfo_Spaceship) ei.MissionInfo_Spaceship {
+	if backup == nil || backup.GetArtifactsDb() == nil {
+		return fallback
+	}
+	found := false
+	maxShip := ei.MissionInfo_CHICKEN_ONE
+	for _, m := range collectAllMissions(backup.GetArtifactsDb()) {
+		if m != nil && int(m.GetShip()) >= 0 && int(m.GetShip()) < 11 {
+			if !found || m.GetShip() > maxShip {
+				maxShip = m.GetShip()
+				found = true
+			}
+		}
+	}
+	if !found {
+		return fallback
+	}
+	return maxShip
+}
+
 // hasUnlockedHenliner checks if the player has unlocked Atreggies Henliner.
 func hasUnlockedHenliner(backup *ei.Backup) bool {
 	if backup == nil || backup.GetArtifactsDb() == nil {
 		return false
 	}
-	allMissions := append(backup.GetArtifactsDb().GetMissionArchive(), backup.GetArtifactsDb().GetMissionInfos()...)
-	for _, m := range allMissions {
+	for _, m := range collectAllMissions(backup.GetArtifactsDb()) {
 		if m != nil && m.GetShip() == ei.MissionInfo_ATREGGIES {
 			return true
 		}
@@ -2197,8 +2314,7 @@ func getShipDisplayName(s ei.MissionInfo_Spaceship) string {
 func getUnlockedVirtueShips(backup *ei.Backup) []ei.MissionInfo_Spaceship {
 	maxShip := ei.MissionInfo_CHICKEN_ONE
 	if backup != nil && backup.GetArtifactsDb() != nil {
-		allMissions := append(backup.GetArtifactsDb().GetMissionArchive(), backup.GetArtifactsDb().GetMissionInfos()...)
-		for _, m := range allMissions {
+		for _, m := range collectAllMissions(backup.GetArtifactsDb()) {
 			if m != nil && m.GetShip() > maxShip && int(m.GetShip()) < 11 {
 				maxShip = m.GetShip()
 			}
@@ -2252,7 +2368,7 @@ func needsAllStarsHunt(backup *ei.Backup, pool []ei.MissionInfo_Spaceship) bool 
 		return true
 	}
 
-	allMissions := append(backup.GetArtifactsDb().GetMissionArchive(), backup.GetArtifactsDb().GetMissionInfos()...)
+	allMissions := collectAllMissions(backup.GetArtifactsDb())
 	if len(allMissions) == 0 {
 		return true
 	}
@@ -2286,7 +2402,7 @@ func needsAllStarsHunt(backup *ei.Backup, pool []ei.MissionInfo_Spaceship) bool 
 
 	for _, s := range candidateShips {
 		idx := int(s)
-		if idx < 0 || idx >= 11 {
+		if idx < 0 || idx >= len(ei.ShipMaxLaunchPoints) {
 			continue
 		}
 		if shipLP[idx] < ei.ShipMaxLaunchPoints[idx] {
@@ -2310,7 +2426,7 @@ func findNextAllStarsShip(backup *ei.Backup, pool []ei.MissionInfo_Spaceship) (s
 		return fmt.Sprintf("Short %s", shipName), defaultShip, ei.MissionInfo_SHORT
 	}
 
-	allMissions := append(backup.GetArtifactsDb().GetMissionArchive(), backup.GetArtifactsDb().GetMissionInfos()...)
+	allMissions := collectAllMissions(backup.GetArtifactsDb())
 	var shipLP [11]float64
 	for _, mi := range allMissions {
 		if mi == nil || mi.GetStatus() < ei.MissionInfo_EXPLORING {
@@ -2333,24 +2449,33 @@ func findNextAllStarsShip(backup *ei.Backup, pool []ei.MissionInfo_Spaceship) (s
 
 	candidateShips := pool
 	if len(candidateShips) == 0 {
-		for s := 0; s < 11; s++ {
-			candidateShips = append(candidateShips, ei.MissionInfo_Spaceship(s))
+		maxShip := highestUnlockedShip(backup, ei.MissionInfo_ATREGGIES)
+		for s := ei.MissionInfo_CHICKEN_ONE; s <= maxShip; s++ {
+			candidateShips = append(candidateShips, s)
 		}
 	}
 
-	// Find the ship with the least remaining LP to max that is not yet maxed
+	// Find the unmaxed ship with the shortest estimated wall-clock time to max stars
+	// (remaining LP * short mission duration), breaking ties by least remaining LP.
+	minRemainingTime := math.MaxFloat64
 	minRemainingLP := math.MaxFloat64
 	bestShip := defaultShip
 
 	for _, s := range candidateShips {
 		idx := int(s)
-		if idx < 0 || idx >= 11 {
+		if idx < 0 || idx >= len(ei.ShipMaxLaunchPoints) {
 			continue
 		}
 		maxLP := ei.ShipMaxLaunchPoints[idx]
 		if shipLP[idx] < maxLP {
 			remaining := maxLP - shipLP[idx]
-			if remaining < minRemainingLP {
+			shortSec := float64(idx+1) * 1200.0
+			if durParam, ok := ei.GetShipMissionParams(s, ei.MissionInfo_SHORT); ok && durParam.Seconds > 0 {
+				shortSec = durParam.Seconds
+			}
+			estTime := remaining * shortSec
+			if estTime < minRemainingTime || (estTime == minRemainingTime && remaining < minRemainingLP) {
+				minRemainingTime = estTime
 				minRemainingLP = remaining
 				bestShip = s
 			}
