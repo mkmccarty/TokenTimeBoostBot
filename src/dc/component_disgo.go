@@ -147,7 +147,7 @@ func disgoContainerSub(c ContainerSubComponent) discord.ContainerSubComponent {
 }
 
 // disgoInteractive converts a component nested inside an ActionRow.
-func disgoInteractive(c InteractiveComponent) discord.InteractiveComponent {
+func disgoInteractive(c InteractiveComponent) discord.ActionRowSubComponent {
 	switch component := c.(type) {
 	case Button:
 		return component.disgoButton()

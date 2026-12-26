@@ -445,7 +445,7 @@ func (e *ComponentEvent) MessageComponentsKeepingButtons(customIDPrefixes ...str
 			if !ok {
 				continue
 			}
-			var filtered []discord.InteractiveComponent
+			var filtered []discord.ActionRowSubComponent
 			for _, sub := range row.Components {
 				btn, ok := sub.(discord.ButtonComponent)
 				if !ok {

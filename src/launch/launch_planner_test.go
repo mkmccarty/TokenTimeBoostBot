@@ -776,6 +776,11 @@ func TestVirtueShipPoolSelection(t *testing.T) {
 		backup.Artifacts.TankLevel = &lvl
 	}
 
+	// Reset persisted farmerstate settings so repeated test runs start clean
+	farmerstate.SetMiscSettingString(dummyUser, "launch_planner_virtue_ships", "")
+	farmerstate.SetMiscSettingFlag(dummyUser, "launch_planner_show_virtue_ships", false)
+	farmerstate.SetMiscSettingString(dummyUser, "launch_planner_goal", "")
+
 	// Case 1: By default, menu is closed; toggle button exists with "Select Ships"
 	msgDefault := buildPlannerDialog(dummyUser, backup, "")
 	containerDefault := msgDefault.Components[0].(dc.Container)
@@ -1019,11 +1024,20 @@ func TestSundayDubcapAdvisorWiggleRoom(t *testing.T) {
 	renderSundayDubcapAdvisor(&b, nil, backup, ei.Egg_UNKNOWN, nil)
 	out := b.String()
 
-	if !strings.Contains(out, "Double ExLiner window") {
-		t.Errorf("Expected Dubcap advisor to include Double ExLiner window, got:\n%s", out)
+	if !strings.Contains(out, "Double ExHen window") {
+		t.Errorf("Expected Dubcap advisor to include Double ExHen window when Henliner not unlocked, got:\n%s", out)
 	}
 	if !strings.Contains(out, "wiggle room after start") {
 		t.Errorf("Expected Dubcap advisor to include wiggle room, got:\n%s", out)
+	}
+
+	// Unlock Henliner and verify it switches to Double ExLiner window
+	henlinerShip := ei.MissionInfo_ATREGGIES
+	backup.ArtifactsDb.MissionArchive = append(backup.ArtifactsDb.MissionArchive, &ei.MissionInfo{Ship: &henlinerShip})
+	b.Reset()
+	renderSundayDubcapAdvisor(&b, nil, backup, ei.Egg_UNKNOWN, nil)
+	if !strings.Contains(b.String(), "Double ExLiner window") {
+		t.Errorf("Expected Dubcap advisor to include Double ExLiner window when Henliner unlocked, got:\n%s", b.String())
 	}
 
 	// Test with active mission landing during dubcap
@@ -1527,5 +1541,200 @@ func TestStandardPermitFuelTankPlannerDialog(t *testing.T) {
 	}
 	if strings.Contains(contentVirtue, "500T") {
 		t.Errorf("Virtue farm should not show 500T for standard permit, got:\n%s", contentVirtue)
+	}
+}
+
+func TestLaunchPlannerHeaderNoAlpha(t *testing.T) {
+	backupMaker := ei.NewBackupMaker("EI1234567890123456", "testUser")
+	backup := backupMaker.GetBackup()
+	msg := buildPlannerDialog("userNoAlpha", backup, "")
+	container := msg.Components[0].(dc.Container)
+	header := container.Components[0].(dc.TextDisplay).Content
+	if strings.Contains(strings.ToLower(header), "alpha") {
+		t.Errorf("Expected no alpha designation in header, got:\n%s", header)
+	}
+}
+
+func TestSundayEventTimingActiveWindow(t *testing.T) {
+	prevNow := dubcapNowFunc
+	defer func() { dubcapNowFunc = prevNow }()
+
+	pacificLoc, err := time.LoadLocation("America/Los_Angeles")
+	if err != nil {
+		pacificLoc = time.FixedZone("PDT", -7*3600)
+	}
+
+	// Oct 11, 2026 is a Sunday.
+	sunStart := time.Date(2026, 10, 11, 9, 0, 0, 0, pacificLoc).UTC()
+	nextSunStart := time.Date(2026, 10, 18, 9, 0, 0, 0, pacificLoc).UTC()
+
+	cases := []struct {
+		name      string
+		now       time.Time
+		wantStart time.Time
+		wantLive  bool
+	}{
+		{
+			name:      "Saturday before event",
+			now:       time.Date(2026, 10, 10, 12, 0, 0, 0, pacificLoc),
+			wantStart: sunStart,
+			wantLive:  false,
+		},
+		{
+			name:      "Sunday before 9 AM PT",
+			now:       time.Date(2026, 10, 11, 8, 30, 0, 0, pacificLoc),
+			wantStart: sunStart,
+			wantLive:  false,
+		},
+		{
+			name:      "Sunday during event",
+			now:       time.Date(2026, 10, 11, 10, 0, 0, 0, pacificLoc),
+			wantStart: sunStart,
+			wantLive:  true,
+		},
+		{
+			name:      "Monday during 48h event",
+			now:       time.Date(2026, 10, 12, 14, 0, 0, 0, pacificLoc),
+			wantStart: sunStart,
+			wantLive:  true,
+		},
+		{
+			name:      "Tuesday morning before 9 AM PT",
+			now:       time.Date(2026, 10, 13, 8, 59, 0, 0, pacificLoc),
+			wantStart: sunStart,
+			wantLive:  true,
+		},
+		{
+			name:      "Tuesday at 9 AM PT (ended)",
+			now:       time.Date(2026, 10, 13, 9, 0, 0, 0, pacificLoc),
+			wantStart: nextSunStart,
+			wantLive:  false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dubcapNowFunc = func() time.Time { return tc.now }
+			start, end := getNextSundayEvent()
+			if !start.Equal(tc.wantStart) {
+				t.Errorf("start = %v, want %v", start, tc.wantStart)
+			}
+			if end.Sub(start) != 48*time.Hour {
+				t.Errorf("duration = %v, want 48h", end.Sub(start))
+			}
+			nowUTC := tc.now.UTC()
+			live := !nowUTC.Before(start) && nowUTC.Before(end)
+			if live != tc.wantLive {
+				t.Errorf("live = %v, want %v (start=%v, end=%v)", live, tc.wantLive, start, end)
+			}
+		})
+	}
+}
+
+func TestNormalFuelPlanning_AllFuelFromCurrentFarm(t *testing.T) {
+	backupMaker := ei.NewBackupMaker("EI1234567890123456", "testUser")
+	backup := backupMaker.GetBackup()
+	// Empty mission history so All Stars picks Short Chicken One (requires only Rocket Fuel)
+	backup.ArtifactsDb.MissionArchive = nil
+	backup.ArtifactsDb.MissionInfos = nil
+
+	var b strings.Builder
+	renderNormalFuelPlanning(&b, backup, ei.Egg_ROCKET_FUEL, GoalAllStars, false, 60)
+	out := b.String()
+
+	if strings.Contains(out, "CRITICAL FUEL WARNING") {
+		t.Errorf("Expected no critical fuel warning when current farm supplies all fuel, got:\n%s", out)
+	}
+	if !strings.Contains(out, "Fuel Healthy") {
+		t.Errorf("Expected 'Fuel Healthy' message when current farm supplies all fuel, got:\n%s", out)
+	}
+}
+
+func TestCollectAllMissions_NoSliceMutation(t *testing.T) {
+	s1 := ei.MissionInfo_CHICKEN_ONE
+	s2 := ei.MissionInfo_HENERPRISE
+	archive := make([]*ei.MissionInfo, 1, 4)
+	archive[0] = &ei.MissionInfo{Ship: &s1}
+	infos := []*ei.MissionInfo{{Ship: &s2}}
+
+	afxDB := &ei.ArtifactsDB{
+		MissionArchive: archive,
+		MissionInfos:   infos,
+	}
+
+	all := collectAllMissions(afxDB)
+	if len(all) != 2 {
+		t.Fatalf("expected 2 missions, got %d", len(all))
+	}
+	// Verify archive's unused capacity slot was not mutated
+	fullArchive := archive[:2]
+	if fullArchive[1] != nil {
+		t.Errorf("expected archive backing array to remain untouched, got %v", fullArchive[1])
+	}
+}
+
+func TestIsAuthorizedLaunchPlannerTarget(t *testing.T) {
+	if !isAuthorizedLaunchPlannerTarget("userA", "chan1", "userA") {
+		t.Errorf("expected userA to be authorized for self")
+	}
+	if !isAuthorizedLaunchPlannerTarget("userA", "chan1", "") {
+		t.Errorf("expected empty targetID to default to authorized")
+	}
+	if isAuthorizedLaunchPlannerTarget("userA", "chan1", "userB") {
+		t.Errorf("expected unrelated userB to be rejected")
+	}
+}
+
+func TestFindNextAllStarsShip_PrefersShortestTimeToMax(t *testing.T) {
+	ensureTestMissionDuration(t, ei.MissionInfo_CHICKEN_NINE, ei.MissionInfo_SHORT, 1800) // 30m
+	ensureTestMissionDuration(t, ei.MissionInfo_HENERPRISE, ei.MissionInfo_SHORT, 86400)  // 24h
+
+	shipC9 := ei.MissionInfo_CHICKEN_NINE
+	shipHen := ei.MissionInfo_HENERPRISE
+	durShort := ei.MissionInfo_SHORT
+	statusComplete := ei.MissionInfo_COMPLETE
+
+	// Give Henerprise almost max LP (only 2 LP left = 48h), and Chicken Nine 0 LP (14 LP left = 7h)
+	henMax := ei.ShipMaxLaunchPoints[int(shipHen)]
+	var archive []*ei.MissionInfo
+	for i := 0; i < int(henMax)-2; i++ {
+		archive = append(archive, &ei.MissionInfo{
+			Ship:         &shipHen,
+			DurationType: &durShort,
+			Status:       &statusComplete,
+		})
+	}
+	backup := &ei.Backup{
+		ArtifactsDb: &ei.ArtifactsDB{
+			MissionArchive: archive,
+		},
+	}
+
+	_, selected, _ := findNextAllStarsShip(backup, []ei.MissionInfo_Spaceship{shipC9, shipHen})
+	if selected != shipC9 {
+		t.Errorf("expected Chicken Nine (faster wall-clock time to max) over Henerprise, got %v", selected)
+	}
+}
+
+func TestGetEnlightenmentTiers_RespectsUnlockedShips(t *testing.T) {
+	shipVoy := ei.MissionInfo_VOYEGGER
+	statusComplete := ei.MissionInfo_COMPLETE
+	backup := &ei.Backup{
+		ArtifactsDb: &ei.ArtifactsDB{
+			MissionArchive: []*ei.MissionInfo{{
+				Ship:   &shipVoy,
+				Status: &statusComplete,
+			}},
+		},
+	}
+
+	tiers := getEnlightenmentTiers(backup, 1.0)
+	for _, tier := range tiers {
+		if tier.ship > ei.MissionInfo_VOYEGGER {
+			t.Errorf("expected no locked ship above Voyegger, got %v", tier.ship)
+		}
+	}
+	if len(tiers) != 2 {
+		t.Errorf("expected 2 unlocked enlightenment tiers (Voyegger, Defihent), got %d", len(tiers))
 	}
 }
