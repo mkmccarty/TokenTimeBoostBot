@@ -2621,23 +2621,29 @@ func TestAddFarmerToContract_ActAsAddsMainControllerToGroup(t *testing.T) {
 		t.Fatalf("AddFarmerToContract failed: %v", err)
 	}
 
-	time.Sleep(50 * time.Millisecond)
-
 	var addedMainThread, addedAltThread, addedMainRole bool
-	for _, call := range client.AllCalls() {
-		if call.Method == "AddThreadMember" && len(call.Args) >= 2 && call.Args[0] == "thread-actas" {
-			if call.Args[1] == mainID {
-				addedMainThread = true
+	deadline := time.Now().Add(1 * time.Second)
+	for time.Now().Before(deadline) {
+		addedMainThread, addedAltThread, addedMainRole = false, false, false
+		for _, call := range client.AllCalls() {
+			if call.Method == "AddThreadMember" && len(call.Args) >= 2 && call.Args[0] == "thread-actas" {
+				if call.Args[1] == mainID {
+					addedMainThread = true
+				}
+				if call.Args[1] == altID {
+					addedAltThread = true
+				}
 			}
-			if call.Args[1] == altID {
-				addedAltThread = true
+			if call.Method == "AddGuildMemberRole" && len(call.Args) >= 3 && call.Args[0] == "guild1" && call.Args[2] == "role-actas" {
+				if call.Args[1] == mainID {
+					addedMainRole = true
+				}
 			}
 		}
-		if call.Method == "AddGuildMemberRole" && len(call.Args) >= 3 && call.Args[0] == "guild1" && call.Args[2] == "role-actas" {
-			if call.Args[1] == mainID {
-				addedMainRole = true
-			}
+		if addedMainThread && addedAltThread && addedMainRole {
+			break
 		}
+		time.Sleep(10 * time.Millisecond)
 	}
 
 	if !addedMainThread {
