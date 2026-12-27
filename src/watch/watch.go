@@ -1624,7 +1624,11 @@ func CheckWatches(client dc.Client) {
 								}
 								header = fmt.Sprintf("🔔 **%s:** %s", label, strings.Join(parts, ", "))
 							}
-							msg = buildServerEventsMessageWithHeader(m.events, header, imgCache)
+							eventsToShow := m.matchedEvents
+							if len(eventsToShow) == 0 {
+								eventsToShow = m.events
+							}
+							msg = buildServerEventsMessageWithHeader(eventsToShow, header, imgCache)
 						case WatchTypeColleggtible:
 							if m.targetID == "new" {
 								msg = buildNewColleggtibleServerMessage(client, channel.ID, m.contractID, imgCache)
@@ -1647,22 +1651,25 @@ func CheckWatches(client dc.Client) {
 						}
 
 						// Send DM with Dismiss and Keep buttons
-						msg.ComponentsV1 = true
-						msg.Components = []dc.LayoutComponent{
-							dc.ActionRow{
-								Components: []dc.InteractiveComponent{
-									dc.Button{
-										Label:    "Dismiss",
-										Style:    dc.ButtonDanger,
-										CustomID: "watch-dismiss",
-									},
-									dc.Button{
-										Label:    "Keep",
-										Style:    dc.ButtonSuccess,
-										CustomID: "watch-keep",
-									},
+						actionRow := dc.ActionRow{
+							Components: []dc.InteractiveComponent{
+								dc.Button{
+									Label:    "Dismiss",
+									Style:    dc.ButtonDanger,
+									CustomID: "watch-dismiss",
+								},
+								dc.Button{
+									Label:    "Keep",
+									Style:    dc.ButtonSuccess,
+									CustomID: "watch-keep",
 								},
 							},
+						}
+						if len(msg.Components) > 0 && !msg.ComponentsV1 {
+							msg.Components = append(msg.Components, actionRow)
+						} else {
+							msg.ComponentsV1 = true
+							msg.Components = []dc.LayoutComponent{actionRow}
 						}
 						_, err = client.SendMessage(channel.ID, msg)
 						if err != nil {
@@ -1844,23 +1851,30 @@ func HandleTestEvent(client dc.Client, e *dc.ComponentEvent) {
 		}
 		header = fmt.Sprintf("🔔 **Watched Event:** **%s** (%s)%s", getEventName(ev.EventType), boost.FormatEventGameBadgeText(ev), ultraTag)
 	}
-	msg := buildServerEventsMessageWithHeader(displayEvents, header)
-	msg.ComponentsV1 = true
-	msg.Components = []dc.LayoutComponent{
-		dc.ActionRow{
-			Components: []dc.InteractiveComponent{
-				dc.Button{
-					Label:    "Dismiss",
-					Style:    dc.ButtonDanger,
-					CustomID: "watch-dismiss",
-				},
-				dc.Button{
-					Label:    "Keep",
-					Style:    dc.ButtonSuccess,
-					CustomID: "watch-keep",
-				},
+	eventsToShow := displayEvents
+	if len(displayEvents) > 0 {
+		eventsToShow = displayEvents[:1]
+	}
+	msg := buildServerEventsMessageWithHeader(eventsToShow, header)
+	actionRow := dc.ActionRow{
+		Components: []dc.InteractiveComponent{
+			dc.Button{
+				Label:    "Dismiss",
+				Style:    dc.ButtonDanger,
+				CustomID: "watch-dismiss",
+			},
+			dc.Button{
+				Label:    "Keep",
+				Style:    dc.ButtonSuccess,
+				CustomID: "watch-keep",
 			},
 		},
+	}
+	if len(msg.Components) > 0 && !msg.ComponentsV1 {
+		msg.Components = append(msg.Components, actionRow)
+	} else {
+		msg.ComponentsV1 = true
+		msg.Components = []dc.LayoutComponent{actionRow}
 	}
 
 	channel, err := client.CreateUserChannel(userID)
