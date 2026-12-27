@@ -74,7 +74,7 @@ func ReactionAdd(client dc.Client, e *dc.ReactionEvent) string {
 			var b = contract.Boosters[userID]
 			if b != nil {
 				var tokenCount = slices.Index(numberSlice, emojiName)
-				if (ContractFlagDynamicTokens+ContractFlag8Tokens+ContractFlag6Tokens+ContractFlag4Tokens+ContractFlagThresholdTokens)&contract.Style == 0 {
+				if (ContractFlagDynamicTokens+ContractFlag8Tokens+ContractFlag6Tokens+ContractFlag4Tokens+ContractFlagThresholdTokens)&contract.Style == 0 && contract.BoostOrder != ContractOrderOptimized {
 					farmerstate.SetTokens(userID, tokenCount)
 				}
 				b.TokensWanted = tokenCount
