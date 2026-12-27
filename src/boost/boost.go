@@ -448,7 +448,7 @@ func AddBoostTokens(client dc.Client, e dc.InteractionEvent, setCountWant int, c
 		b.TokensWanted = 0
 	}
 
-	if (ContractFlagDynamicTokens+ContractFlag8Tokens+ContractFlag6Tokens+ContractFlag4Tokens+ContractFlagThresholdTokens)&contract.Style == 0 {
+	if (ContractFlagDynamicTokens+ContractFlag8Tokens+ContractFlag6Tokens+ContractFlag4Tokens+ContractFlagThresholdTokens)&contract.Style == 0 && contract.BoostOrder != ContractOrderOptimized {
 		// Only set this if the contract isn't controlling the wanted tokens
 		farmerstate.SetTokens(b.UserID, b.TokensWanted)
 	}
