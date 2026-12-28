@@ -664,3 +664,58 @@ func TestBuildArtifactImageCells_FavorsSIABForCompassOrGusset(t *testing.T) {
 		})
 	}
 }
+
+func TestGetStonesComponents_DetailsButtonAndRowLimit(t *testing.T) {
+	// Single-page image mode: Details button present (Secondary when false, Primary when true) in 1 row of 5 buttons.
+	rowsOff := getStonesComponents("u1", 0, 1, "image", true, false)
+	if len(rowsOff) != 1 {
+		t.Fatalf("expected 1 action row for single-page image mode, got %d", len(rowsOff))
+	}
+	var found *dc.Button
+	for _, comp := range rowsOff[0].(dc.ActionRow).Components {
+		if btn, ok := comp.(dc.Button); ok && btn.CustomID == "fd_stones#u1#details" {
+			b := btn
+			found = &b
+		}
+	}
+	if found == nil {
+		t.Fatal("expected Details button in image mode")
+	}
+	if found.Style != dc.ButtonSecondary {
+		t.Errorf("expected Details button style Secondary when details=false, got %v", found.Style)
+	}
+
+	rowsOn := getStonesComponents("u1", 0, 1, "table", true, true)
+	found = nil
+	for _, comp := range rowsOn[0].(dc.ActionRow).Components {
+		if btn, ok := comp.(dc.Button); ok && btn.CustomID == "fd_stones#u1#details" {
+			b := btn
+			found = &b
+		}
+	}
+	if found == nil {
+		t.Fatal("expected Details button in table mode")
+	}
+	if found.Style != dc.ButtonPrimary {
+		t.Errorf("expected Details button style Primary when details=true, got %v", found.Style)
+	}
+
+	// Multi-page table mode: splits into 2 rows so no row exceeds Discord's 5-button limit.
+	multiRows := getStonesComponents("u1", 0, 2, "table", true, false)
+	if len(multiRows) != 2 {
+		t.Fatalf("expected 2 action rows when button count > 5, got %d", len(multiRows))
+	}
+	for i, r := range multiRows {
+		if n := len(r.(dc.ActionRow).Components); n > 5 {
+			t.Errorf("row %d has %d buttons, exceeds Discord limit of 5", i, n)
+		}
+	}
+
+	// Tile mode: Details button is omitted.
+	tileRows := getStonesComponents("u1", 0, 1, "tile", true, false)
+	for _, comp := range tileRows[0].(dc.ActionRow).Components {
+		if btn, ok := comp.(dc.Button); ok && btn.CustomID == "fd_stones#u1#details" {
+			t.Error("did not expect Details button in tile mode")
+		}
+	}
+}
