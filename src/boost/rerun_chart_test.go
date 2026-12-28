@@ -174,11 +174,14 @@ func TestHandleChartReactions_Finish(t *testing.T) {
 	expiredEv := dctest.ComponentButtonEvent("chart#finish#expired-uuid-1234")
 	HandleChartReactions(expiredEv)
 
-	// 2. Active session with matching user - Finish should delete session
+	// 2. Active session with matching user - Finish should delete session and include season/GG summary
 	chartSessionsMutex.Lock()
 	chartSessions["active-uuid-5678"] = &chartSession{
-		uuidStr: "active-uuid-5678",
-		userID:  "4", // Matches user in dctest.ComponentButtonEvent
+		uuidStr:      "active-uuid-5678",
+		userID:       "4", // Matches user in dctest.ComponentButtonEvent
+		percent:      -100,
+		seasonScope:  "fall_2026",
+		generousGift: true,
 	}
 	chartSessionsMutex.Unlock()
 
@@ -190,6 +193,20 @@ func TestHandleChartReactions_Finish(t *testing.T) {
 	chartSessionsMutex.Unlock()
 	if exists {
 		t.Errorf("expected active session to be deleted after finish")
+	}
+	if activeEv.LastResponse == nil {
+		t.Fatal("expected finish update response")
+	}
+	foundSummary := false
+	for _, comp := range activeEv.LastResponse.Components {
+		if td, ok := comp.(dc.TextDisplay); ok {
+			if strings.Contains(td.Content, "2026 Fall") && strings.Contains(td.Content, "GG Estimates: **Enabled**") {
+				foundSummary = true
+			}
+		}
+	}
+	if !foundSummary {
+		t.Errorf("expected finish response to include season and GG summary, got: %+v", activeEv.LastResponse.Components)
 	}
 
 	// 3. Active session with different user - Finish should not delete session
