@@ -309,7 +309,7 @@ func sendStonesPageMode(client dc.Client, e dc.InteractionEvent, newMessage bool
 	} else if cache.imageTable && len(cache.tableData.cols) > 0 {
 		currentMode = "image"
 	}
-	v2Components = append(v2Components, getStonesComponents(cache.uuidStr, page, cache.pages, currentMode, len(cache.tableData.cols) > 0)...)
+	v2Components = append(v2Components, getStonesComponents(cache.uuidStr, page, cache.pages, currentMode, len(cache.tableData.cols) > 0, cache.details)...)
 	msg := dc.Message{
 		Components: v2Components,
 		Files:      files,
@@ -471,6 +471,15 @@ func HandleStonesPage(client dc.Client, e *dc.ComponentEvent) {
 	if len(reaction) == 3 && reaction[2] == "toggle" {
 		toggle = true
 	}
+	if len(reaction) == 3 && reaction[2] == "details" {
+		stonesCacheMutex.Lock()
+		if cache, exists := stonesCacheMap[reaction[1]]; exists {
+			cache.details = !cache.details
+			stonesCacheMap[reaction[1]] = cache
+		}
+		stonesCacheMutex.Unlock()
+		refresh = true
+	}
 	mode := ""
 	if len(reaction) == 4 && reaction[2] == "mode" {
 		mode = reaction[3]
@@ -480,7 +489,7 @@ func HandleStonesPage(client dc.Client, e *dc.ComponentEvent) {
 }
 
 // getStonesComponents returns the action row buttons for the stones report.
-func getStonesComponents(name string, page int, pageEnd int, currentMode string, hasImage bool) []dc.LayoutComponent {
+func getStonesComponents(name string, page int, pageEnd int, currentMode string, hasImage bool, details bool) []dc.LayoutComponent {
 	var buttons []dc.InteractiveComponent
 
 	if pageEnd > 1 {
@@ -496,6 +505,18 @@ func getStonesComponents(name string, page int, pageEnd int, currentMode string,
 			Style:    dc.ButtonSecondary,
 			CustomID: fmt.Sprintf("fd_stones#%s#refresh", name),
 		})
+
+	if currentMode != "tile" {
+		detailsStyle := dc.ButtonSecondary
+		if details {
+			detailsStyle = dc.ButtonPrimary
+		}
+		buttons = append(buttons, dc.Button{
+			Label:    "Details",
+			Style:    detailsStyle,
+			CustomID: fmt.Sprintf("fd_stones#%s#details", name),
+		})
+	}
 
 	if currentMode != "image" && hasImage {
 		buttons = append(buttons, dc.Button{
@@ -533,7 +554,12 @@ func getStonesComponents(name string, page int, pageEnd int, currentMode string,
 			CustomID: fmt.Sprintf("fd_stones#%s#close", name),
 		})
 
-	return []dc.LayoutComponent{dc.ActionRow{Components: buttons}}
+	var rows []dc.LayoutComponent
+	for i := 0; i < len(buttons); i += 5 {
+		end := min(i+5, len(buttons))
+		rows = append(rows, dc.ActionRow{Components: buttons[i:end]})
+	}
+	return rows
 }
 
 type stonesCache struct {
