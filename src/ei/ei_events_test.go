@@ -69,3 +69,41 @@ func TestMergeEventHistoryKeepsReusedIDsAcrossYears(t *testing.T) {
 		t.Fatalf("len(merged) = %d, want 2 (reused IDs across years must be kept)", len(merged))
 	}
 }
+
+func TestFindGiftEventOnDate(t *testing.T) {
+	EventMutex.Lock()
+	origHistory := EventHistory
+	dayNormal := time.Date(2026, time.May, 4, 16, 0, 0, 0, time.UTC)
+	dayUltra := time.Date(2026, time.May, 11, 16, 0, 0, 0, time.UTC)
+	dayBoth := time.Date(2026, time.May, 18, 16, 0, 0, 0, time.UTC)
+	dayNone := time.Date(2026, time.May, 25, 16, 0, 0, 0, time.UTC)
+	EventHistory = []EggEvent{
+		{ID: "gg-normal", EventType: "gift-boost", Ultra: false, StartTime: dayNormal, EndTime: dayNormal.Add(24 * time.Hour)},
+		{ID: "gg-ultra", EventType: "gift-boost", Ultra: true, StartTime: dayUltra, EndTime: dayUltra.Add(24 * time.Hour)},
+		{ID: "gg-both-ultra", EventType: "gift-boost", Ultra: true, StartTime: dayBoth, EndTime: dayBoth.Add(24 * time.Hour)},
+		{ID: "gg-both-normal", EventType: "gift-boost", Ultra: false, StartTime: dayBoth, EndTime: dayBoth.Add(24 * time.Hour)},
+		{ID: "other-event", EventType: "drone-boost", Ultra: false, StartTime: dayNone, EndTime: dayNone.Add(24 * time.Hour)},
+	}
+	EventMutex.Unlock()
+	t.Cleanup(func() {
+		EventMutex.Lock()
+		EventHistory = origHistory
+		EventMutex.Unlock()
+	})
+
+	if ev := FindGiftEventOnDate(dayNormal); ev.EventType != "gift-boost" || ev.Ultra {
+		t.Fatalf("dayNormal: got %+v, want normal gift-boost", ev)
+	}
+	if ev := FindGiftEventOnDate(dayUltra); ev.EventType != "gift-boost" || !ev.Ultra {
+		t.Fatalf("dayUltra: got %+v, want ultra gift-boost", ev)
+	}
+	if ev := FindGiftEventOnDate(dayBoth); ev.EventType != "gift-boost" || ev.Ultra {
+		t.Fatalf("dayBoth: got %+v, want normal gift-boost preferred over ultra", ev)
+	}
+	if ev := FindGiftEventOnDate(dayNone); ev.EventType != "" {
+		t.Fatalf("dayNone: got %+v, want empty event", ev)
+	}
+	if ev := FindGiftEventOnDate(time.Time{}); ev.EventType != "" {
+		t.Fatalf("zero time: got %+v, want empty event", ev)
+	}
+}

@@ -20,15 +20,29 @@ import (
 )
 
 type chartRow struct {
-	contractID  string
-	cxp         float64
-	maxCxp      float64
-	gap         float64
-	percent     float64
-	validUntil  int64
-	dayLabel    string
-	hasSiab     bool
-	maxCoopSize int
+	contractID   string
+	cxp          float64
+	maxCxp       float64
+	gap          float64
+	percent      float64
+	validUntil   int64
+	dayLabel     string
+	hasSiab      bool
+	ggEvent      string // "", "normal", or "ultra"
+	runStartTime time.Time
+	maxCoopSize  int
+}
+
+func evaluationRunStartTime(evaluation *ei.ContractEvaluation) time.Time {
+	if evaluation == nil || evaluation.GetEvaluationStartTime() <= 0 {
+		return time.Time{}
+	}
+	duration := time.Duration(evaluation.GetCompletionTime() * float64(time.Second))
+	startUnix := int64(evaluation.GetEvaluationStartTime()) - int64(duration.Seconds())
+	if startUnix <= 0 {
+		return time.Time{}
+	}
+	return time.Unix(startUnix, 0)
 }
 
 type chartSession struct {
@@ -214,15 +228,16 @@ func printContractChart(userID string, archive []*ei.LocalContract, percent int,
 				dayLabel = contractDayMap[contractID]
 			}
 			rows = append(rows, chartRow{
-				contractID:  contractID,
-				cxp:         evaluationCxp,
-				maxCxp:      maxCxp,
-				gap:         maxCxp - evaluationCxp,
-				percent:     evalPercent,
-				validUntil:  c.ValidUntil.Unix(),
-				dayLabel:    dayLabel,
-				hasSiab:     hasSiab,
-				maxCoopSize: c.MaxCoopSize,
+				contractID:   contractID,
+				cxp:          evaluationCxp,
+				maxCxp:       maxCxp,
+				gap:          maxCxp - evaluationCxp,
+				percent:      evalPercent,
+				validUntil:   c.ValidUntil.Unix(),
+				dayLabel:     dayLabel,
+				hasSiab:      hasSiab,
+				runStartTime: evaluationRunStartTime(evaluation),
+				maxCoopSize:  c.MaxCoopSize,
 			})
 		}
 	}
@@ -362,11 +377,14 @@ func formatChartExpiry(validUntil, now int64) string {
 func RenderContractChartTableImage(rows []chartRow, hasDayMap bool) ([]byte, error) {
 	now := time.Now().Unix()
 
+	anyGG := false
 	anySiab := false
 	for _, r := range rows {
+		if r.ggEvent != "" {
+			anyGG = true
+		}
 		if r.hasSiab {
 			anySiab = true
-			break
 		}
 	}
 
@@ -377,6 +395,9 @@ func RenderContractChartTableImage(rows []chartRow, hasDayMap bool) ([]byte, err
 		{Label: "High", Align: bottools.StringAlignRight},
 		{Label: "Gap", Align: bottools.StringAlignRight},
 		{Label: "%", Align: bottools.StringAlignRight},
+	}
+	if anyGG {
+		cols = append(cols, TableImageColumn{Label: "GG", Align: bottools.StringAlignCenter})
 	}
 	if anySiab {
 		cols = append(cols, TableImageColumn{Label: "", IconName: "SIAB_T4L", Align: bottools.StringAlignCenter})
@@ -425,6 +446,16 @@ func RenderContractChartTableImage(rows []chartRow, hasDayMap bool) ([]byte, err
 			{Text: bottools.FormatIntWithCommas(maxCxpVal)},
 			{Text: bottools.FormatIntWithCommas(gapVal), Color: gapColor},
 			{Text: fmt.Sprintf("%.1f%%", r.percent), Color: pctColor},
+		}
+		if anyGG {
+			ggCell := TableImageCell{}
+			switch r.ggEvent {
+			case "ultra":
+				ggCell = TableImageCell{IconName: "ultra_gg"}
+			case "normal":
+				ggCell = TableImageCell{IconName: "std_gg"}
+			}
+			cells = append(cells, ggCell)
 		}
 		if anySiab {
 			siabCell := TableImageCell{}
@@ -499,6 +530,18 @@ func renderChartSession(session *chartSession) ([]dc.LayoutComponent, []dc.File)
 				r.percent = 0.0
 			}
 			r.hasSiab = hasSiab
+			if session.percent == -100 {
+				r.ggEvent = ""
+				if !r.runStartTime.IsZero() {
+					if ggEv := ei.FindGiftEventOnDate(r.runStartTime); ggEv.EventType != "" {
+						if ggEv.Ultra {
+							r.ggEvent = "ultra"
+						} else {
+							r.ggEvent = "normal"
+						}
+					}
+				}
+			}
 		}
 
 		switch session.percent {
@@ -760,6 +803,14 @@ func renderChartSession(session *chartSession) ([]dc.LayoutComponent, []dc.File)
 		}
 
 		for _, r := range pageRows {
+			ggIcon := ""
+			switch r.ggEvent {
+			case "ultra":
+				ggIcon = " " + ei.GetBotEmojiMarkdown("ultra_gg")
+			case "normal":
+				ggIcon = " " + ei.GetBotEmojiMarkdown("std_gg")
+			}
+
 			siabIcon := ""
 			if r.hasSiab {
 				siabIcon = " " + ei.GetBotEmojiMarkdown("SIAB_T4L")
@@ -797,14 +848,14 @@ func renderChartSession(session *chartSession) ([]dc.LayoutComponent, []dc.File)
 					szStr = fmt.Sprintf("/ **%dp** ", r.maxCoopSize)
 				}
 
-				fmt.Fprintf(&builder, "%s **%s**%s%s%s%s\n",
-					eggEmoji, name, szStr, siabIcon, dayStr, expireStr)
+				fmt.Fprintf(&builder, "%s **%s**%s%s%s%s%s\n",
+					eggEmoji, name, szStr, ggIcon, siabIcon, dayStr, expireStr)
 
 				fmt.Fprintf(&builder, "-# _       _ CS: **%d** / %d (%.1f%%) Gap: **%d**\n",
 					int(math.Ceil(r.cxp)), int(math.Ceil(r.maxCxp)), r.percent, int(math.Ceil(r.gap)))
 			} else {
 				if session.hasDayMap {
-					fmt.Fprintf(&builder, "`%12s %6s %6s %6s %6s %3s %3s`%s\n",
+					fmt.Fprintf(&builder, "`%12s %6s %6s %6s %6s %3s %3s`%s%s\n",
 						bottools.AlignString(r.contractID, 25, bottools.StringAlignLeft),
 						bottools.AlignString(fmt.Sprintf("%d", int(math.Ceil(r.cxp))), 6, bottools.StringAlignRight),
 						bottools.AlignString(fmt.Sprintf("%d", int(math.Ceil(r.maxCxp))), 6, bottools.StringAlignRight),
@@ -812,14 +863,16 @@ func renderChartSession(session *chartSession) ([]dc.LayoutComponent, []dc.File)
 						bottools.AlignString(fmt.Sprintf("%.1f", r.percent), 4, bottools.StringAlignCenter),
 						bottools.AlignString(fmt.Sprintf("%d", r.maxCoopSize), 3, bottools.StringAlignCenter),
 						bottools.AlignString(r.dayLabel, 6, bottools.StringAlignCenter),
+						ggIcon,
 						siabIcon)
 				} else {
-					fmt.Fprintf(&builder, "`%12s %6s %6s %6s %6s`%s <t:%d:R>\n",
+					fmt.Fprintf(&builder, "`%12s %6s %6s %6s %6s`%s%s <t:%d:R>\n",
 						bottools.AlignString(r.contractID, 25, bottools.StringAlignLeft),
 						bottools.AlignString(fmt.Sprintf("%d", int(math.Ceil(r.cxp))), 6, bottools.StringAlignRight),
 						bottools.AlignString(fmt.Sprintf("%d", int(math.Ceil(r.maxCxp))), 6, bottools.StringAlignRight),
 						bottools.AlignString(fmt.Sprintf("%d", int(math.Ceil(r.gap))), 6, bottools.StringAlignRight),
 						bottools.AlignString(fmt.Sprintf("%.1f", r.percent), 4, bottools.StringAlignCenter),
+						ggIcon,
 						siabIcon,
 						r.validUntil)
 				}
@@ -910,14 +963,15 @@ func buildSeasonRows(session *chartSession, newScope string) []chartRow {
 				evalPercent = (evaluationCxp / maxCxp) * 100.0
 			}
 			rows = append(rows, chartRow{
-				contractID:  contractID,
-				cxp:         evaluationCxp,
-				maxCxp:      maxCxp,
-				gap:         maxCxp - evaluationCxp,
-				percent:     evalPercent,
-				validUntil:  c.ValidUntil.Unix(),
-				hasSiab:     hasSiab,
-				maxCoopSize: c.MaxCoopSize,
+				contractID:   contractID,
+				cxp:          evaluationCxp,
+				maxCxp:       maxCxp,
+				gap:          maxCxp - evaluationCxp,
+				percent:      evalPercent,
+				validUntil:   c.ValidUntil.Unix(),
+				hasSiab:      hasSiab,
+				runStartTime: evaluationRunStartTime(evaluation),
+				maxCoopSize:  c.MaxCoopSize,
 			})
 		}
 	}
