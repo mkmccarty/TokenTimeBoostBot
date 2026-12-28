@@ -719,3 +719,593 @@ func TestGetStonesComponents_DetailsButtonAndRowLimit(t *testing.T) {
 		}
 	}
 }
+
+func TestFormatNonT4StoneNote(t *testing.T) {
+	tests := []struct {
+		name  string
+		tach  []int
+		quant []int
+		want  string
+	}{
+		{
+			name:  "all T4 stones",
+			tach:  []int{0, 0, 4},
+			quant: []int{0, 0, 6},
+			want:  "",
+		},
+		{
+			name:  "no stones",
+			tach:  []int{0, 0, 0},
+			quant: []int{0, 0, 0},
+			want:  "",
+		},
+		{
+			name:  "T3 tachyon and quantum mix",
+			tach:  []int{0, 2, 2},
+			quant: []int{0, 1, 2},
+			want:  "Non-T4: 2x T3T, 1x T3Q",
+		},
+		{
+			name:  "T2 and T3 mix",
+			tach:  []int{1, 2, 1},
+			quant: []int{2, 0, 3},
+			want:  "Non-T4: 1x T2T, 2x T2Q, 2x T3T",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := formatNonT4StoneNote(tt.tach, tt.quant); got != tt.want {
+				t.Errorf("formatNonT4StoneNote(%v, %v) = %q, want %q", tt.tach, tt.quant, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestRenderCoopStatusStones_NonT4StonesIdentifiedAndDetailed(t *testing.T) {
+	contractID := "test-stones-nont4-contract"
+	grades := make([]ei.ContractGrade, 6)
+	grades[int(ei.Contract_GRADE_AAA)] = ei.ContractGrade{
+		ModifierELR:     1.0,
+		ModifierSR:      1.0,
+		ModifierHabCap:  1.0,
+		TargetAmount:    []float64{1e15},
+		LengthInSeconds: 86400,
+	}
+	if ei.EggIncContractsAll == nil {
+		ei.EggIncContractsAll = make(map[string]ei.EggIncContract)
+	}
+	ei.EggIncContractsAll[contractID] = ei.EggIncContract{
+		ID:              contractID,
+		MinutesPerToken: 60,
+		ModifierELR:     1.0,
+		ModifierSR:      1.0,
+		ModifierHabCap:  1.0,
+		Grade:           grades,
+	}
+
+	stone := func(name ei.ArtifactSpec_Name, level ei.ArtifactSpec_Level) *ei.ArtifactSpec {
+		return &ei.ArtifactSpec{
+			Name:  name.Enum(),
+			Level: level.Enum(),
+		}
+	}
+
+	coopStatus := &ei.ContractCoopStatusResponse{
+		ContractIdentifier: proto.String(contractID),
+		CoopIdentifier:     proto.String("nont4-coop"),
+		ResponseStatus:     ei.ContractCoopStatusResponse_NO_ERROR.Enum(),
+		Grade:              ei.Contract_GRADE_AAA.Enum(),
+		Contributors: []*ei.ContractCoopStatusResponse_ContributionInfo{
+			{
+				UserId:             proto.String("EI1000000000000010"),
+				UserName:           proto.String("PlayerMixed"),
+				ContributionAmount: proto.Float64(2e12),
+				ColleggtibleInfo:   &ei.PlayerColleggtibleInfo{},
+				FarmInfo: &ei.PlayerFarmInfo{
+					EquippedArtifacts: []*ei.CompleteArtifact{
+						{
+							Spec: &ei.ArtifactSpec{
+								Name:   ei.ArtifactSpec_TACHYON_DEFLECTOR.Enum(),
+								Level:  ei.ArtifactSpec_LESSER.Enum(),
+								Rarity: ei.ArtifactSpec_RARE.Enum(),
+							},
+							Stones: []*ei.ArtifactSpec{
+								stone(ei.ArtifactSpec_TACHYON_STONE, ei.ArtifactSpec_LESSER),
+							},
+						},
+						{
+							Spec: &ei.ArtifactSpec{
+								Name:   ei.ArtifactSpec_QUANTUM_METRONOME.Enum(),
+								Level:  ei.ArtifactSpec_LESSER.Enum(),
+								Rarity: ei.ArtifactSpec_EPIC.Enum(),
+							},
+							Stones: []*ei.ArtifactSpec{
+								stone(ei.ArtifactSpec_TACHYON_STONE, ei.ArtifactSpec_NORMAL),
+								stone(ei.ArtifactSpec_TACHYON_STONE, ei.ArtifactSpec_NORMAL),
+							},
+						},
+						{
+							Spec: &ei.ArtifactSpec{
+								Name:   ei.ArtifactSpec_ORNATE_GUSSET.Enum(),
+								Level:  ei.ArtifactSpec_NORMAL.Enum(),
+								Rarity: ei.ArtifactSpec_EPIC.Enum(),
+							},
+							Stones: []*ei.ArtifactSpec{
+								stone(ei.ArtifactSpec_QUANTUM_STONE, ei.ArtifactSpec_LESSER),
+								stone(ei.ArtifactSpec_TACHYON_STONE, ei.ArtifactSpec_LESSER),
+							},
+						},
+						{
+							Spec: &ei.ArtifactSpec{
+								Name:   ei.ArtifactSpec_INTERSTELLAR_COMPASS.Enum(),
+								Level:  ei.ArtifactSpec_NORMAL.Enum(),
+								Rarity: ei.ArtifactSpec_LEGENDARY.Enum(),
+							},
+							Stones: []*ei.ArtifactSpec{
+								stone(ei.ArtifactSpec_QUANTUM_STONE, ei.ArtifactSpec_NORMAL),
+								stone(ei.ArtifactSpec_QUANTUM_STONE, ei.ArtifactSpec_NORMAL),
+							},
+						},
+					},
+					HabPopulation: []uint64{1000000, 1000000, 1000000, 1000000},
+					HabCapacity:   []uint64{1000000, 1000000, 1000000, 1000000},
+				},
+				ProductionParams: &ei.FarmProductionParams{
+					FarmPopulation: proto.Float64(4000000),
+					FarmCapacity:   proto.Float64(4000000),
+					Elr:            proto.Float64(10.0),
+					Sr:             proto.Float64(100.0),
+				},
+			},
+			{
+				UserId:             proto.String("EI1000000000000020"),
+				UserName:           proto.String("PlayerAllT4"),
+				ContributionAmount: proto.Float64(1e12),
+				ColleggtibleInfo:   &ei.PlayerColleggtibleInfo{},
+				FarmInfo: &ei.PlayerFarmInfo{
+					EquippedArtifacts: []*ei.CompleteArtifact{
+						{
+							Spec: &ei.ArtifactSpec{
+								Name:   ei.ArtifactSpec_QUANTUM_METRONOME.Enum(),
+								Level:  ei.ArtifactSpec_GREATER.Enum(),
+								Rarity: ei.ArtifactSpec_EPIC.Enum(),
+							},
+							Stones: []*ei.ArtifactSpec{
+								stone(ei.ArtifactSpec_TACHYON_STONE, ei.ArtifactSpec_NORMAL),
+								stone(ei.ArtifactSpec_QUANTUM_STONE, ei.ArtifactSpec_NORMAL),
+							},
+						},
+					},
+					HabPopulation: []uint64{1000000, 1000000, 1000000, 1000000},
+					HabCapacity:   []uint64{1000000, 1000000, 1000000, 1000000},
+				},
+				ProductionParams: &ei.FarmProductionParams{
+					FarmPopulation: proto.Float64(4000000),
+					FarmCapacity:   proto.Float64(4000000),
+					Elr:            proto.Float64(10.0),
+					Sr:             proto.Float64(100.0),
+				},
+			},
+		},
+	}
+
+	result, _, tiles := renderCoopStatusStones("chan-test", contractID, coopStatus, false, "", false, "")
+
+	var mixedRow, allT4Row string
+	for _, line := range strings.Split(result, "\n") {
+		if strings.HasPrefix(line, "`") && !strings.HasPrefix(line, "```") {
+			if strings.Contains(line, "PlayerMixed") {
+				mixedRow = line
+			}
+			if strings.Contains(line, "PlayerAllT4") {
+				allT4Row = line
+			}
+		}
+	}
+	if !strings.Contains(mixedRow, "🔹") {
+		t.Errorf("expected PlayerMixed row to contain 🔹, got: %s", mixedRow)
+	}
+	if strings.Contains(allT4Row, "🔹") {
+		t.Errorf("expected PlayerAllT4 row NOT to contain 🔹, got: %s", allT4Row)
+	}
+	if !strings.Contains(result, "🔹Non-T4") {
+		t.Errorf("expected legend to contain 🔹Non-T4, got:\n%s", result)
+	}
+	if !strings.Contains(result, "Non-T4: 2x T3T, 1x T3Q") {
+		t.Errorf("expected PlayerMixed non-T4 note in output, got:\n%s", result)
+	}
+	for _, line := range strings.Split(result, "\n") {
+		if strings.Contains(line, "**PlayerMixed** Notes:") && !strings.Contains(line, "Non-T4: 2x T3T, 1x T3Q") {
+			t.Errorf("expected PlayerMixed notes line to contain non-T4 detail, got: %s", line)
+		}
+		if strings.Contains(line, "**PlayerAllT4** Notes:") && strings.Contains(line, "Non-T4:") {
+			t.Errorf("expected PlayerAllT4 notes line not to contain non-T4 detail, got: %s", line)
+		}
+	}
+
+	foundMixedTile := false
+	for _, f := range tiles {
+		if f.Name == "PlayerMixed" {
+			foundMixedTile = true
+			if !strings.Contains(f.Value, "Non-T4: 2x T3T, 1x T3Q") {
+				t.Errorf("expected PlayerMixed tile to include non-T4 detail, got: %s", f.Value)
+			}
+		}
+		if f.Name == "PlayerAllT4" && strings.Contains(f.Value, "Non-T4:") {
+			t.Errorf("expected PlayerAllT4 tile not to include non-T4 detail, got: %s", f.Value)
+		}
+	}
+	if !foundMixedTile {
+		t.Fatal("expected PlayerMixed tile to be present")
+	}
+}
+
+func TestApplyIdealStoneMix_MissingStonesWithLesserUsesPower(t *testing.T) {
+	as := artifactSet{
+		stones:             4,
+		tachStones:         []int{0, 1, 0},
+		tachStonesPercent:  1.04,
+		tachStoneSlotted:   1,
+		quantStones:        []int{0, 0, 1},
+		quantStonesPercent: 1.05,
+		quantStoneSlotted:  1,
+		colleggBuffs:       ei.DimensionBuffs{ELR: 1.0, SR: 1.0, Hab: 1.0},
+	}
+	apl := []float64{1.02, 1.04, 1.05}
+	got := applyIdealStoneMix(&as, 10.0, 10.0, 0.0, false, apl)
+
+	// Correct geometric mean of (1.04 * 1.05 * 1.04^2)^(1/4) ≈ 1.042491,
+	// NOT (1.04 * 1.05 * 2 * 1.04)^(1/4) ≈ 1.240.
+	if got < 1.04 || got > 1.05 {
+		t.Fatalf("expected geometric mean stoneBonusIncrease in [1.04, 1.05], got %f", got)
+	}
+	if len(as.note) != 1 || !strings.Contains(as.note[0], "2 missing stones valued at 1.04") {
+		t.Fatalf("expected missing stones note, got %v", as.note)
+	}
+}
+
+func TestFormatStoneMix(t *testing.T) {
+	if got := formatStoneMix([]int{0, 3, 1}, "Q"); got != "1x T4Q, 3x T3Q" {
+		t.Errorf("got %q, want %q", got, "1x T4Q, 3x T3Q")
+	}
+	if got := formatStoneMix([]int{0, 0, 3}, "T"); got != "3x T4T" {
+		t.Errorf("got %q, want %q", got, "3x T4T")
+	}
+	if got := formatStoneMix([]int{0, 0, 0}, "T"); got != "0 T" {
+		t.Errorf("got %q, want %q", got, "0 T")
+	}
+
+	origEmotes := ei.EmoteMap
+	ei.EmoteMap = map[string]ei.Emotes{
+		"st_t4": {Name: "st_t4", ID: "1004"},
+		"st_q4": {Name: "st_q4", ID: "2004"},
+		"st_q3": {Name: "st_q3", ID: "2003"},
+		"st_t3": {Name: "st_t3", ID: "1003"},
+	}
+	t.Cleanup(func() { ei.EmoteMap = origEmotes })
+
+	if got := formatStoneMix([]int{0, 0, 3}, "T"); got != "3x <:st_t4:1004>" {
+		t.Errorf("emoji T4T mix = %q, want %q", got, "3x <:st_t4:1004>")
+	}
+	if got := formatStoneMix([]int{1, 3, 1}, "Q"); got != "1x <:st_q4:2004>, 3x <:st_q3:2003>, 1x T2Q" {
+		t.Errorf("emoji Q mix with fallback = %q, want %q", got, "1x <:st_q4:2004>, 3x <:st_q3:2003>, 1x T2Q")
+	}
+	if got := formatNonT4StoneNote([]int{0, 2, 2}, []int{0, 1, 2}); got != "Non-T4: 2x <:st_t3:1003>, 1x <:st_q3:2003>" {
+		t.Errorf("emoji non-T4 note = %q, want %q", got, "Non-T4: 2x <:st_t3:1003>, 1x <:st_q3:2003>")
+	}
+}
+
+func TestApplyIdealStoneMix_NonT4ExactMixAndMatch(t *testing.T) {
+	apl := []float64{1.02, 1.04, 1.05}
+
+	// Pool: 3x T3, 4x T4 (7 stones). With baseLR=12.146471, baseSR=11.821108:
+	// - Unconstrained optimum is 3x T4T / 1x T4Q, 3x T3Q (ELR=13.962).
+	// - Keeping equipped T4 split (2x T4T / 2x T4Q) gives 2x T4T, 1x T3T / 2x T4Q, 2x T3Q (ELR=13.927),
+	//   which is >=99% of unconstrained optimum and requires no T4 swaps.
+	t.Run("prefers keeping equipped T4 split when non-T4 swap is within 1%", func(t *testing.T) {
+		as := artifactSet{
+			stones:             7,
+			tachStones:         []int{0, 2, 2},
+			tachStonesPercent:  1.04 * 1.04 * 1.05 * 1.05,
+			tachStoneSlotted:   4,
+			quantStones:        []int{0, 1, 2},
+			quantStonesPercent: 1.04 * 1.05 * 1.05,
+			quantStoneSlotted:  3,
+			colleggBuffs:       ei.DimensionBuffs{ELR: 1.0, SR: 1.0, Hab: 1.0},
+		}
+		applyIdealStoneMix(&as, 12.146471, 11.821108, 0.0, false, apl)
+
+		if as.exactMixMatch {
+			t.Fatalf("expected exactMixMatch=false for suboptimal mixed stones")
+		}
+		if got := formatStoneMix(as.tachWantMix, "T"); got != "2x T4T, 1x T3T" {
+			t.Errorf("tachWantMix = %q, want %q", got, "2x T4T, 1x T3T")
+		}
+		if got := formatStoneMix(as.quantWantMix, "Q"); got != "2x T4Q, 2x T3Q" {
+			t.Errorf("quantWantMix = %q, want %q", got, "2x T4Q, 2x T3Q")
+		}
+		if as.tachWant != 3 || as.quantWant != 4 {
+			t.Errorf("tachWant/quantWant = %d/%d, want 3/4", as.tachWant, as.quantWant)
+		}
+	})
+
+	t.Run("already optimal for equipped T4 split is marked checked", func(t *testing.T) {
+		as := artifactSet{
+			stones:             7,
+			tachStones:         []int{0, 1, 2},
+			tachStonesPercent:  1.04 * 1.05 * 1.05,
+			tachStoneSlotted:   3,
+			quantStones:        []int{0, 2, 2},
+			quantStonesPercent: 1.04 * 1.04 * 1.05 * 1.05,
+			quantStoneSlotted:  4,
+			colleggBuffs:       ei.DimensionBuffs{ELR: 1.0, SR: 1.0, Hab: 1.0},
+		}
+		applyIdealStoneMix(&as, 12.146471, 11.821108, 0.0, false, apl)
+
+		if !as.exactMixMatch {
+			t.Fatalf("expected exactMixMatch=true when equipped stones are optimal without swapping T4s")
+		}
+		if as.tachWant != 3 || as.quantWant != 4 {
+			t.Errorf("tachWant/quantWant = %d/%d, want 3/4", as.tachWant, as.quantWant)
+		}
+	})
+
+	t.Run("recommends T4 swap when keeping T4 split loses more than 1%", func(t *testing.T) {
+		as := artifactSet{
+			stones:             7,
+			tachStones:         []int{0, 0, 4},
+			tachStonesPercent:  1.05 * 1.05 * 1.05 * 1.05,
+			tachStoneSlotted:   4,
+			quantStones:        []int{0, 3, 0},
+			quantStonesPercent: 1.04 * 1.04 * 1.04,
+			quantStoneSlotted:  3,
+			colleggBuffs:       ei.DimensionBuffs{ELR: 1.0, SR: 1.0, Hab: 1.0},
+		}
+		applyIdealStoneMix(&as, 12.146471, 11.821108, 0.0, false, apl)
+
+		if as.exactMixMatch {
+			t.Fatalf("expected exactMixMatch=false when T4 split is far from optimal")
+		}
+		if got := formatStoneMix(as.tachWantMix, "T"); got != "3x T4T" {
+			t.Errorf("tachWantMix = %q, want %q", got, "3x T4T")
+		}
+		if got := formatStoneMix(as.quantWantMix, "Q"); got != "1x T4Q, 3x T3Q" {
+			t.Errorf("quantWantMix = %q, want %q", got, "1x T4Q, 3x T3Q")
+		}
+	})
+}
+
+func TestCountOwnedTachyonQuantumStones(t *testing.T) {
+	backup := &ei.Backup{
+		ArtifactsDb: &ei.ArtifactsDB{
+			InventoryItems: []*ei.ArtifactInventoryItem{
+				{
+					Quantity: proto.Float64(3),
+					Artifact: &ei.CompleteArtifact{
+						Spec: &ei.ArtifactSpec{
+							Name:  ei.ArtifactSpec_TACHYON_STONE.Enum(),
+							Level: ei.ArtifactSpec_LESSER.Enum(),
+						},
+					},
+				},
+				{
+					Quantity: proto.Float64(1),
+					Artifact: &ei.CompleteArtifact{
+						Spec: &ei.ArtifactSpec{
+							Name:  ei.ArtifactSpec_TACHYON_STONE.Enum(),
+							Level: ei.ArtifactSpec_NORMAL.Enum(),
+						},
+					},
+				},
+				{
+					Quantity: proto.Float64(1),
+					Artifact: &ei.CompleteArtifact{
+						Spec: &ei.ArtifactSpec{
+							Name:   ei.ArtifactSpec_QUANTUM_METRONOME.Enum(),
+							Level:  ei.ArtifactSpec_GREATER.Enum(),
+							Rarity: ei.ArtifactSpec_EPIC.Enum(),
+						},
+						// Slotted T4 stones in inventory artifacts must be ignored.
+						// Slotted T2/T3 stones are still counted.
+						Stones: []*ei.ArtifactSpec{
+							{Name: ei.ArtifactSpec_TACHYON_STONE.Enum(), Level: ei.ArtifactSpec_NORMAL.Enum()},
+							{Name: ei.ArtifactSpec_QUANTUM_STONE.Enum(), Level: ei.ArtifactSpec_NORMAL.Enum()},
+							{Name: ei.ArtifactSpec_QUANTUM_STONE.Enum(), Level: ei.ArtifactSpec_LESSER.Enum()},
+						},
+					},
+				},
+				{
+					Quantity: proto.Float64(2),
+					Artifact: &ei.CompleteArtifact{
+						Spec: &ei.ArtifactSpec{
+							Name:  ei.ArtifactSpec_QUANTUM_STONE.Enum(),
+							Level: ei.ArtifactSpec_LESSER.Enum(),
+						},
+					},
+				},
+			},
+		},
+	}
+
+	tach, quant := countOwnedTachyonQuantumStones(backup)
+	if len(tach) != 3 || tach[0] != 0 || tach[1] != 3 || tach[2] != 1 {
+		t.Errorf("tach = %v, want [0 3 1]", tach)
+	}
+	if len(quant) != 3 || quant[0] != 0 || quant[1] != 3 || quant[2] != 0 {
+		t.Errorf("quant = %v, want [0 3 0]", quant)
+	}
+}
+
+func TestApplyIdealStoneMix_WithInventoryCounts(t *testing.T) {
+	apl := []float64{1.02, 1.04, 1.05}
+
+	t.Run("respects lack of spare T4 tachyon stone", func(t *testing.T) {
+		as := artifactSet{
+			stones:             7,
+			tachStones:         []int{0, 2, 2},
+			tachStonesPercent:  1.04 * 1.04 * 1.05 * 1.05,
+			tachStoneSlotted:   4,
+			quantStones:        []int{0, 1, 2},
+			quantStonesPercent: 1.04 * 1.05 * 1.05,
+			quantStoneSlotted:  3,
+			ownedTachStones:    []int{0, 2, 2}, // No extra T4T available
+			ownedQuantStones:   []int{0, 2, 2}, // Has 1 extra T3Q
+			colleggBuffs:       ei.DimensionBuffs{ELR: 1.0, SR: 1.0, Hab: 1.0},
+		}
+		applyIdealStoneMix(&as, 12.146471, 11.821108, 0.0, false, apl)
+
+		if as.exactMixMatch {
+			t.Fatalf("expected exactMixMatch=false")
+		}
+		if got := formatStoneMix(as.tachWantMix, "T"); got != "2x T4T, 1x T3T" {
+			t.Errorf("tachWantMix = %q, want %q", got, "2x T4T, 1x T3T")
+		}
+		if got := formatStoneMix(as.quantWantMix, "Q"); got != "2x T4Q, 2x T3Q" {
+			t.Errorf("quantWantMix = %q, want %q", got, "2x T4Q, 2x T3Q")
+		}
+	})
+
+	t.Run("uses spare T4 tachyon stone when owned", func(t *testing.T) {
+		as := artifactSet{
+			stones:             7,
+			tachStones:         []int{0, 2, 2},
+			tachStonesPercent:  1.04 * 1.04 * 1.05 * 1.05,
+			tachStoneSlotted:   4,
+			quantStones:        []int{0, 1, 2},
+			quantStonesPercent: 1.04 * 1.05 * 1.05,
+			quantStoneSlotted:  3,
+			ownedTachStones:    []int{0, 2, 3}, // Has 1 extra T4T
+			ownedQuantStones:   []int{0, 3, 2}, // Has extra T3Q
+			colleggBuffs:       ei.DimensionBuffs{ELR: 1.0, SR: 1.0, Hab: 1.0},
+		}
+		applyIdealStoneMix(&as, 12.146471, 11.821108, 0.0, false, apl)
+
+		if as.exactMixMatch {
+			t.Fatalf("expected exactMixMatch=false")
+		}
+		if got := formatStoneMix(as.tachWantMix, "T"); got != "3x T4T" {
+			t.Errorf("tachWantMix = %q, want %q", got, "3x T4T")
+		}
+		if got := formatStoneMix(as.quantWantMix, "Q"); got != "2x T4Q, 2x T3Q" {
+			t.Errorf("quantWantMix = %q, want %q", got, "2x T4Q, 2x T3Q")
+		}
+	})
+}
+
+func TestHandleStonesPage_RepopulatesAfterRestart(t *testing.T) {
+	uuidStr := "test-restart-uuid"
+	channelID := "200"
+	contractID := "test-restart-contract"
+	coopID := "test-coop"
+
+	origDownload := downloadStonesForRepopulate
+	t.Cleanup(func() {
+		downloadStonesForRepopulate = origDownload
+		stonesCacheMutex.Lock()
+		delete(stonesCacheMap, uuidStr)
+		stonesCacheMutex.Unlock()
+		delete(Contracts, channelID)
+	})
+
+	calls := 0
+	var gotDetails bool
+	downloadStonesForRepopulate = func(chID, cID, coID string, details bool, soloName string, useBuffHistory bool, eeidOverride string) (string, string, []dc.EmbedField, stonesTableData) {
+		calls++
+		gotDetails = details
+		s := "Stones Report header\n```NAME T Q ELR\nPlayerA 3√ 4√ 10.000\n```Footer\n"
+		tiles := []dc.EmbedField{{Name: "PlayerA", Value: "T 3 / Q 4"}}
+		return s, "", tiles, stonesTableData{}
+	}
+
+	// Register a running contract in the channel (cache map is empty, simulating restart).
+	Contracts[channelID] = &Contract{
+		ContractID: contractID,
+		CoopID:     coopID,
+		Location: []*LocationData{
+			{ChannelID: channelID},
+		},
+	}
+
+	event := dctest.ComponentButtonEventFull("100", channelID, "300", "400", "fd_stones#"+uuidStr+"#details")
+	HandleStonesPage(nil, event)
+
+	if calls != 1 {
+		t.Fatalf("expected exactly 1 repopulate call, got %d", calls)
+	}
+	if !gotDetails {
+		t.Errorf("expected details flag to be toggled on during repopulate")
+	}
+	stonesCacheMutex.Lock()
+	_, cached := stonesCacheMap[uuidStr]
+	stonesCacheMutex.Unlock()
+	if !cached {
+		t.Errorf("expected repopulated cache entry %q to be saved", uuidStr)
+	}
+	if event.LastResponse == nil {
+		t.Fatal("expected edit response after repopulating")
+	}
+	if strings.Contains(event.LastResponse.Content, "expired") {
+		t.Errorf("expected report instead of expired message, got: %q", event.LastResponse.Content)
+	}
+
+	// Without a contract in the channel, a missing UUID still returns expired message using Components V2.
+	missingEvent := dctest.ComponentButtonEventFull("100", "999", "301", "400", "fd_stones#missing-uuid#refresh")
+	HandleStonesPage(nil, missingEvent)
+	if missingEvent.LastResponse == nil {
+		t.Fatal("expected edit response when no contract exists")
+	}
+	if missingEvent.LastResponse.ComponentsV1 {
+		t.Errorf("expected expired response to use Components V2 (ComponentsV1=false)")
+	}
+	if len(missingEvent.LastResponse.Components) != 1 {
+		t.Fatalf("expected 1 TextDisplay component in expired response, got %d", len(missingEvent.LastResponse.Components))
+	}
+	td, ok := missingEvent.LastResponse.Components[0].(dc.TextDisplay)
+	if !ok || !strings.Contains(td.Content, "expired") {
+		t.Fatalf("expected expired TextDisplay component, got: %+v", missingEvent.LastResponse.Components[0])
+	}
+
+	// Without a contract in the channel, a Components V2 TextDisplay link still repopulates.
+	v2Payload := []byte(`{
+		"id": "1",
+		"application_id": "2",
+		"type": 3,
+		"token": "test-token",
+		"version": 1,
+		"guild_id": "100",
+		"channel": {"id": "888", "type": 0},
+		"user": {"id": "400", "username": "tester", "discriminator": "0"},
+		"message": {
+			"id": "302",
+			"channel_id": "888",
+			"content": "",
+			"flags": 32768,
+			"timestamp": "2026-01-01T00:00:00Z",
+			"author": {"id": "1", "username": "bot", "discriminator": "0"},
+			"components": [
+				{"type": 10, "content": "Stones Report for AAA test-v2-contract/[**my-coop**](https://eicoop-carpet.netlify.app/test-v2-contract/my-coop) | [**SR Sandbox**](https://example.com)"}
+			]
+		},
+		"data": {"custom_id": "fd_stones#test-v2-uuid#details", "component_type": 2}
+	}`)
+	v2Event, err := dc.NewComponentEventFromPayload(v2Payload)
+	if err != nil {
+		t.Fatalf("NewComponentEventFromPayload failed: %v", err)
+	}
+	var gotContract, gotCoop string
+	downloadStonesForRepopulate = func(chID, cID, coID string, details bool, soloName string, useBuffHistory bool, eeidOverride string) (string, string, []dc.EmbedField, stonesTableData) {
+		gotContract = cID
+		gotCoop = coID
+		return "Stones Report header\n```NAME T Q ELR\nPlayerA 3√ 4√ 10.000\n```Footer\n", "", []dc.EmbedField{{Name: "PlayerA", Value: "T 3 / Q 4"}}, stonesTableData{}
+	}
+	t.Cleanup(func() {
+		stonesCacheMutex.Lock()
+		delete(stonesCacheMap, "test-v2-uuid")
+		stonesCacheMutex.Unlock()
+	})
+	HandleStonesPage(nil, v2Event)
+	if gotContract != "test-v2-contract" || gotCoop != "my-coop" {
+		t.Fatalf("extracted contract/coop = %q/%q, want %q/%q", gotContract, gotCoop, "test-v2-contract", "my-coop")
+	}
+}
