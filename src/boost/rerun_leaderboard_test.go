@@ -498,6 +498,20 @@ func TestHandleLeaderboardRerunReactions(t *testing.T) {
 	if exists {
 		t.Errorf("expected session to be deleted after close")
 	}
+	if closeEv.LastResponse == nil {
+		t.Fatal("expected close update response")
+	}
+	foundSummary := false
+	for _, comp := range closeEv.LastResponse.Components {
+		if td, ok := comp.(dc.TextDisplay); ok {
+			if strings.Contains(td.Content, "Model:") && strings.Contains(td.Content, "GG Estimates: **Enabled**") {
+				foundSummary = true
+			}
+		}
+	}
+	if !foundSummary {
+		t.Errorf("expected close response to include model and GG summary, got: %+v", closeEv.LastResponse.Components)
+	}
 }
 
 func TestLeaderboardSeasons_DynamicNewSeasons(t *testing.T) {

@@ -1261,6 +1261,25 @@ func buildChartControls(session *chartSession, totalPages int) []dc.LayoutCompon
 	return rows
 }
 
+// formatRerunFinishSummary builds a concise footer preserving the active season
+// (when viewing a season chart) and whether GG estimates were enabled once the
+// interactive controls are removed.
+func formatRerunFinishSummary(session *chartSession) string {
+	if session == nil {
+		return ""
+	}
+	ggStatus := "Disabled"
+	if session.generousGift {
+		ggStatus = "Enabled"
+	}
+	var parts []string
+	if session.percent == -100 && session.seasonScope != "" {
+		parts = append(parts, fmt.Sprintf("Season: **%s**", leaderboardSeasonName(session.seasonScope)))
+	}
+	parts = append(parts, fmt.Sprintf("GG Estimates: **%s**", ggStatus))
+	return "-# " + strings.Join(parts, " • ")
+}
+
 // HandleChartReactions handles button and select menu interactions for the chart view.
 func HandleChartReactions(e *dc.ComponentEvent) {
 	parts := strings.Split(e.CustomID(), "#")
@@ -1289,10 +1308,17 @@ func HandleChartReactions(e *dc.ComponentEvent) {
 		}
 		chartSessionsMutex.Unlock()
 
+		components := e.MessageComponentsWithoutActionRows()
+		if ok {
+			if summary := formatRerunFinishSummary(session); summary != "" {
+				components = append(components, dc.TextDisplay{Content: summary})
+			}
+		}
+
 		_ = e.Update(dc.Message{
 			Ephemeral:       e.MessageIsEphemeral(),
 			ClearComponents: true,
-			Components:      e.MessageComponentsWithoutActionRows(),
+			Components:      components,
 		})
 		return
 	}

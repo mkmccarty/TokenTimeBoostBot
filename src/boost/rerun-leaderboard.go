@@ -584,11 +584,24 @@ func HandleLeaderboardRerunReactions(e *dc.ComponentEvent) {
 
 	if action == "close" {
 		lbRerunSessionsMutex.Lock()
+		session := lbRerunSessions[uuidStr]
 		delete(lbRerunSessions, uuidStr)
 		lbRerunSessionsMutex.Unlock()
 
+		components := e.MessageComponentsWithoutActionRows()
+		if session != nil {
+			normModel := normalizeRerunLBModel(session.model)
+			ggStatus := "Disabled"
+			if normModel == RerunLBModelLeaderboardGG || normModel == RerunLBModelStandardGG {
+				ggStatus = "Enabled"
+			}
+			components = append(components, dc.TextDisplay{
+				Content: fmt.Sprintf("-# Model: **%s** • GG Estimates: **%s**", rerunLBModelLabel(normModel), ggStatus),
+			})
+		}
+
 		_ = e.Update(dc.Message{
-			Components: e.MessageComponentsWithoutActionRows(),
+			Components: components,
 		})
 		return
 	}
