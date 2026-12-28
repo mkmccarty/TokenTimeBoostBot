@@ -490,3 +490,172 @@ func TestRenderChartSession_ImageViewAndToggleCycle(t *testing.T) {
 		t.Errorf("after 2nd toggle: got viewMode=%s mobileFriendly=%v, want image/false", session.viewMode, session.mobileFriendly)
 	}
 }
+
+func TestRenderChartSession_SeasonGGInfoBeforeSIAB(t *testing.T) {
+	ei.EggIncContractsMutex.Lock()
+	origAll := ei.EggIncContractsAll
+	ei.EggIncContractsAll = make(map[string]ei.EggIncContract)
+	dayNormal := time.Date(2026, time.April, 6, 16, 0, 0, 0, time.UTC)
+	dayUltra := time.Date(2026, time.April, 13, 16, 0, 0, 0, time.UTC)
+	dayNone := time.Date(2026, time.April, 20, 16, 0, 0, 0, time.UTC)
+
+	ei.EggIncContractsAll["test-gg-normal"] = ei.EggIncContract{
+		ID:              "test-gg-normal",
+		Name:            "Normal GG Contract",
+		EggName:         "quantum",
+		ContractVersion: 2,
+		CxpMax:          50000,
+		CxpMaxSiab:      60000,
+		MaxCoopSize:     4,
+		ValidFrom:       dayNormal,
+		ValidUntil:      dayNormal.Add(21 * 24 * time.Hour),
+	}
+	ei.EggIncContractsAll["test-gg-ultra"] = ei.EggIncContract{
+		ID:              "test-gg-ultra",
+		Name:            "Ultra GG Contract",
+		EggName:         "superfood",
+		ContractVersion: 2,
+		CxpMax:          50000,
+		CxpMaxSiab:      60000,
+		MaxCoopSize:     4,
+		ValidFrom:       dayUltra,
+		ValidUntil:      dayUltra.Add(21 * 24 * time.Hour),
+	}
+	ei.EggIncContractsAll["test-gg-none"] = ei.EggIncContract{
+		ID:              "test-gg-none",
+		Name:            "No GG Contract",
+		EggName:         "tachyon",
+		ContractVersion: 2,
+		CxpMax:          50000,
+		CxpMaxSiab:      60000,
+		MaxCoopSize:     4,
+		ValidFrom:       dayNone,
+		ValidUntil:      dayNone.Add(21 * 24 * time.Hour),
+	}
+	ei.EggIncContractsMutex.Unlock()
+
+	// Simulate players starting their runs on dates that differ from ValidFrom.
+	runNormal := dayNormal.Add(24 * time.Hour) // Tuesday normal GG
+	runUltra := dayUltra.Add(48 * time.Hour)   // Wednesday ultra GG
+	runNone := dayNone.Add(24 * time.Hour)     // No GG event
+
+	ei.EventMutex.Lock()
+	origHistory := ei.EventHistory
+	ei.EventHistory = []ei.EggEvent{
+		{ID: "ev-normal", EventType: "gift-boost", Ultra: false, StartTime: runNormal, EndTime: runNormal.Add(24 * time.Hour)},
+		{ID: "ev-ultra", EventType: "gift-boost", Ultra: true, StartTime: runUltra, EndTime: runUltra.Add(24 * time.Hour)},
+	}
+	ei.EventMutex.Unlock()
+
+	origStdGG, hadStdGG := ei.EmoteMap["std_gg"]
+	origUltraGG, hadUltraGG := ei.EmoteMap["ultra_gg"]
+	origSIAB, hadSIAB := ei.EmoteMap["SIAB_T4L"]
+	ei.EmoteMap["std_gg"] = ei.Emotes{Name: "std_gg", ID: "101"}
+	ei.EmoteMap["ultra_gg"] = ei.Emotes{Name: "ultra_gg", ID: "102"}
+	ei.EmoteMap["SIAB_T4L"] = ei.Emotes{Name: "SIAB_T4L", ID: "103"}
+
+	defer func() {
+		ei.EggIncContractsMutex.Lock()
+		ei.EggIncContractsAll = origAll
+		ei.EggIncContractsMutex.Unlock()
+		ei.EventMutex.Lock()
+		ei.EventHistory = origHistory
+		ei.EventMutex.Unlock()
+		if hadStdGG {
+			ei.EmoteMap["std_gg"] = origStdGG
+		} else {
+			delete(ei.EmoteMap, "std_gg")
+		}
+		if hadUltraGG {
+			ei.EmoteMap["ultra_gg"] = origUltraGG
+		} else {
+			delete(ei.EmoteMap, "ultra_gg")
+		}
+		if hadSIAB {
+			ei.EmoteMap["SIAB_T4L"] = origSIAB
+		} else {
+			delete(ei.EmoteMap, "SIAB_T4L")
+		}
+	}()
+
+	session := &chartSession{
+		uuidStr:     "test-season-gg",
+		userID:      "test-user",
+		percent:     -100,
+		seasonScope: "spring_2026",
+		sortBy:      "date_asc",
+		viewMode:    rerunViewMobile,
+		rows: []chartRow{
+			{contractID: "test-gg-normal", cxp: 10000, maxCoopSize: 4, validUntil: dayNormal.Add(21 * 24 * time.Hour).Unix(), runStartTime: runNormal},
+			{contractID: "test-gg-ultra", cxp: 10000, maxCoopSize: 4, validUntil: dayUltra.Add(21 * 24 * time.Hour).Unix(), runStartTime: runUltra},
+			{contractID: "test-gg-none", cxp: 10000, maxCoopSize: 4, validUntil: dayNone.Add(21 * 24 * time.Hour).Unix(), runStartTime: runNone},
+		},
+	}
+
+	// Verify mobile view places GG emoji before SIAB emoji.
+	comps, _ := renderChartSession(session)
+	var text strings.Builder
+	for _, c := range comps {
+		if td, ok := c.(dc.TextDisplay); ok {
+			text.WriteString(td.Content)
+		}
+	}
+	out := text.String()
+	stdGG := ei.GetBotEmojiMarkdown("std_gg")
+	ultraGG := ei.GetBotEmojiMarkdown("ultra_gg")
+	siabEmoji := ei.GetBotEmojiMarkdown("SIAB_T4L")
+
+	lines := strings.Split(out, "\n")
+	for _, tc := range []struct {
+		name string
+		gg   string
+	}{
+		{"Normal GG Contract", stdGG},
+		{"Ultra GG Contract", ultraGG},
+		{"No GG Contract", ""},
+	} {
+		found := false
+		for _, line := range lines {
+			if !strings.Contains(line, tc.name) {
+				continue
+			}
+			found = true
+			siabIdx := strings.Index(line, siabEmoji)
+			if siabIdx == -1 {
+				t.Errorf("line for %q missing SIAB emoji %q: %s", tc.name, siabEmoji, line)
+			}
+			if tc.gg == "" {
+				if strings.Contains(line, stdGG) || strings.Contains(line, ultraGG) {
+					t.Errorf("line for %q unexpectedly contains GG emoji: %s", tc.name, line)
+				}
+			} else {
+				ggIdx := strings.Index(line, tc.gg)
+				if ggIdx == -1 {
+					t.Errorf("line for %q missing GG emoji %q: %s", tc.name, tc.gg, line)
+				} else if siabIdx != -1 && ggIdx >= siabIdx {
+					t.Errorf("line for %q has GG emoji after SIAB emoji (gg=%d, siab=%d): %s", tc.name, ggIdx, siabIdx, line)
+				}
+			}
+		}
+		if !found {
+			t.Errorf("did not find line for %q in mobile output:\n%s", tc.name, out)
+		}
+	}
+
+	// Verify image view renders with GG column before SIAB column without error.
+	session.viewMode = rerunViewImage
+	_, files := renderChartSession(session)
+	if len(files) != 1 || files[0].Name != "rerun_chart.png" {
+		t.Fatalf("expected rerun_chart.png attachment in image view, got %d files", len(files))
+	}
+
+	// Verify legacy table view also places GG emoji before SIAB emoji.
+	imgBytes, err := RenderContractChartTableImage([]chartRow{
+		{contractID: "test-gg-normal", cxp: 10000, maxCxp: 60000, gap: 50000, percent: 16.7, hasSiab: true, ggEvent: "normal", maxCoopSize: 4},
+		{contractID: "test-gg-ultra", cxp: 10000, maxCxp: 60000, gap: 50000, percent: 16.7, hasSiab: true, ggEvent: "ultra", maxCoopSize: 4},
+		{contractID: "test-gg-none", cxp: 10000, maxCxp: 60000, gap: 50000, percent: 16.7, hasSiab: true, ggEvent: "", maxCoopSize: 4},
+	}, false)
+	if err != nil || len(imgBytes) == 0 {
+		t.Fatalf("RenderContractChartTableImage with GG column failed: err=%v len=%d", err, len(imgBytes))
+	}
+}

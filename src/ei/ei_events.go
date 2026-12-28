@@ -272,6 +272,32 @@ func FindGiftEvent(eventTime time.Time) EggEvent {
 	return event
 }
 
+// FindGiftEventOnDate returns a gift-boost event from EventHistory that started
+// on the same UTC calendar day as targetDate. If both a normal and an ultra
+// gift-boost event started on that date, the normal event is preferred.
+func FindGiftEventOnDate(targetDate time.Time) EggEvent {
+	if targetDate.IsZero() {
+		return EggEvent{}
+	}
+	targetKey := targetDate.UTC().Format("2006-01-02")
+	EventMutex.Lock()
+	defer EventMutex.Unlock()
+	var found EggEvent
+	for _, e := range EventHistory {
+		if e.EventType != "gift-boost" {
+			continue
+		}
+		if e.StartTime.UTC().Format("2006-01-02") != targetKey {
+			continue
+		}
+		if !e.Ultra {
+			return e
+		}
+		found = e
+	}
+	return found
+}
+
 // FindFasterMissionEvent returns faster-missions events that occur during the specified time
 func FindFasterMissionEvent(eventTime time.Time) EggEvent {
 	var event EggEvent
