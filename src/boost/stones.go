@@ -222,6 +222,8 @@ type artifactSet struct {
 	quantStoneSlotted  int
 	quantStonesPercent float64
 	quantStonesBest    float64
+	ownedTachStones    []int // Optional inventory counts from cached first_contact (index 0=T2, 1=T3, 2=T4)
+	ownedQuantStones   []int
 
 	elr            float64
 	ihr            float64
@@ -232,6 +234,9 @@ type artifactSet struct {
 
 	tachWant        int
 	quantWant       int
+	tachWantMix     []int
+	quantWantMix    []int
+	exactMixMatch   bool
 	bestLR          float64 // lay rate
 	bestSR          float64 // shipping rate
 	bestELR         float64 // effective lay rate
@@ -245,8 +250,184 @@ type artifactSet struct {
 	permitLevel     uint32
 }
 
+// stoneEmojiOrLabel returns the Discord emoji markdown for a tachyon/quantum stone
+// tier (2, 3, or 4) when available, falling back to label (e.g. "T3T").
+func stoneEmojiOrLabel(isTachyon bool, tier int, label string) string {
+	var candidates []string
+	if isTachyon {
+		candidates = append(candidates, fmt.Sprintf("st_t%d", tier))
+		if tier == 4 {
+			candidates = append(candidates, "afx_tachyon_stone_4")
+		}
+	} else {
+		candidates = append(candidates, fmt.Sprintf("st_q%d", tier))
+		if tier == 4 {
+			candidates = append(candidates, "afx_quantum_stone_4")
+		}
+	}
+	for _, key := range candidates {
+		if md, ok := ei.GetBotEmojiMarkdownIfExists(key); ok {
+			return md
+		}
+	}
+	return label
+}
+
+// formatNonT4StoneNote returns a concise summary of any non-T4 (T2/T3)
+// tachyon or quantum stones equipped, or an empty string if all are T4.
+func formatNonT4StoneNote(tachStones, quantStones []int) string {
+	var parts []string
+	tiers := []struct {
+		level ei.ArtifactSpec_Level
+		tier  int
+		label string
+	}{
+		{ei.ArtifactSpec_INFERIOR, 2, "T2"},
+		{ei.ArtifactSpec_LESSER, 3, "T3"},
+	}
+	for _, t := range tiers {
+		tCount := 0
+		if int(t.level) < len(tachStones) {
+			tCount = tachStones[t.level]
+		}
+		qCount := 0
+		if int(t.level) < len(quantStones) {
+			qCount = quantStones[t.level]
+		}
+		if tCount > 0 {
+			parts = append(parts, fmt.Sprintf("%dx %s", tCount, stoneEmojiOrLabel(true, t.tier, t.label+"T")))
+		}
+		if qCount > 0 {
+			parts = append(parts, fmt.Sprintf("%dx %s", qCount, stoneEmojiOrLabel(false, t.tier, t.label+"Q")))
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "Non-T4: " + strings.Join(parts, ", ")
+}
+
+// formatStoneMix formats a per-tier stone slice (index 0=T2, 1=T3, 2=T4) as a
+// concise string such as "1x <:st_q4:...>, 3x <:st_q3:...>" (or text labels when
+// stone emojis are unavailable).
+func formatStoneMix(stones []int, suffix string) string {
+	isTachyon := suffix == "T"
+	var parts []string
+	tiers := []struct {
+		level ei.ArtifactSpec_Level
+		tier  int
+		label string
+	}{
+		{ei.ArtifactSpec_NORMAL, 4, "T4"},
+		{ei.ArtifactSpec_LESSER, 3, "T3"},
+		{ei.ArtifactSpec_INFERIOR, 2, "T2"},
+	}
+	for _, t := range tiers {
+		if int(t.level) < len(stones) && stones[t.level] > 0 {
+			parts = append(parts, fmt.Sprintf("%dx %s", stones[t.level], stoneEmojiOrLabel(isTachyon, t.tier, t.label+suffix)))
+		}
+	}
+	if len(parts) == 0 {
+		return fmt.Sprintf("0 %s", suffix)
+	}
+	return strings.Join(parts, ", ")
+}
+
+const stonesFirstContactCacheDuration = time.Hour
+
+// fetchFirstContactForStones fetches and caches a player's first_contact backup
+// for resolving owned tachyon/quantum stones. Overridable in unit tests.
+var fetchFirstContactForStones = func(encryptedEIID, discordUserID string) *ei.Backup {
+	backup, _ := ei.GetFirstContactFromAPICacheDuration(encryptedEIID, discordUserID, true, stonesFirstContactCacheDuration)
+	return backup
+}
+
+// countOwnedTachyonQuantumStones counts available tachyon/quantum stones
+// (T2=0, T3=1, T4=2) in a player's main artifacts inventory.
+// Loose stones of all tiers and slotted T2/T3 stones are counted; T4 stones
+// slotted inside artifacts are skipped so we don't assume the player has GE
+// to unslot T4 stones from artifacts not equipped in coop_status.
+func countOwnedTachyonQuantumStones(backup *ei.Backup) ([]int, []int) {
+	if backup == nil || backup.GetArtifactsDb() == nil {
+		return nil, nil
+	}
+	tach := make([]int, 3)
+	quant := make([]int, 3)
+	addStone := func(spec *ei.ArtifactSpec, qty int, slotted bool) {
+		if spec == nil {
+			return
+		}
+		lvl := int(spec.GetLevel())
+		if lvl < 0 || lvl >= 3 {
+			return
+		}
+		if slotted && spec.GetLevel() == ei.ArtifactSpec_NORMAL {
+			return
+		}
+		switch spec.GetName() {
+		case ei.ArtifactSpec_TACHYON_STONE:
+			tach[lvl] += qty
+		case ei.ArtifactSpec_QUANTUM_STONE:
+			quant[lvl] += qty
+		}
+	}
+	for _, item := range backup.GetArtifactsDb().GetInventoryItems() {
+		if item == nil || item.GetArtifact() == nil {
+			continue
+		}
+		qty := int(item.GetQuantity())
+		if qty < 1 {
+			qty = 1
+		}
+		art := item.GetArtifact()
+		addStone(art.GetSpec(), qty, false)
+		for _, stone := range art.GetStones() {
+			addStone(stone, qty, true)
+		}
+	}
+	return tach, quant
+}
+
+// lookupOwnedStonesForNonT4 fetches and caches first_contact data when a player
+// has a linked Discord ID and encrypted EI ID, returning available stone counts.
+// For T4 it adds coop_status-equipped T4 stones to loose T4 stones from inventory
+// (ignoring T4 stones slotted in other artifacts); T2/T3 are floored at equipped.
+func lookupOwnedStonesForNonT4(as *artifactSet) {
+	discordUserID, err := farmerstate.GetDiscordUserIDFromEiIgn(strings.TrimSpace(as.nameRaw))
+	if err != nil || discordUserID == "" {
+		return
+	}
+	eiID := farmerstate.GetMiscSettingString(discordUserID, "encrypted_ei_id")
+	if eiID == "" {
+		return
+	}
+	backup := fetchFirstContactForStones(eiID, discordUserID)
+	tach, quant := countOwnedTachyonQuantumStones(backup)
+	if len(tach) != 3 || len(quant) != 3 {
+		return
+	}
+	for i := range 3 {
+		if i == int(ei.ArtifactSpec_NORMAL) {
+			tach[i] += as.tachStones[i]
+			quant[i] += as.quantStones[i]
+		} else {
+			if tach[i] < as.tachStones[i] {
+				tach[i] = as.tachStones[i]
+			}
+			if quant[i] < as.quantStones[i] {
+				quant[i] = as.quantStones[i]
+			}
+		}
+	}
+	as.ownedTachStones = tach
+	as.ownedQuantStones = quant
+}
+
 // applyIdealStoneMix calculates and stores the best tachyon/quantum stone split.
-// It mutates the artifact set with best rates and desired stone counts.
+// For players with only T4 stones it searches over integer stone counts using 1.05x.
+// For players with non-T4 stones (T2/T3) it solves for the exact best split of their
+// equipped stone pool (valuing any empty slots at the lowest equipped tier).
+// It mutates the artifact set with best rates, desired stone counts/mix, and match state.
 func applyIdealStoneMix(as *artifactSet, layingRate, shippingRate, everyoneDeflectorPercent float64, privateFarm bool, artifactPercentLevels []float64) float64 {
 	bestTotal := 0.0
 
@@ -254,38 +435,189 @@ func applyIdealStoneMix(as *artifactSet, layingRate, shippingRate, everyoneDefle
 	stoneBonusIncrease := 1.05
 
 	hasLesserStones := as.quantStones[ei.ArtifactSpec_INFERIOR] + as.tachStones[ei.ArtifactSpec_INFERIOR] +
-		as.quantStones[ei.ArtifactSpec_LESSER] + as.tachStones[*ei.ArtifactSpec_LESSER.Enum()]
+		as.quantStones[ei.ArtifactSpec_LESSER] + as.tachStones[ei.ArtifactSpec_LESSER]
 
-	if hasLesserStones > 0 {
+	calcRates := func(tMult, qMult float64) (float64, float64) {
+		stoneLayRate := layingRate * tMult
+		stoneShipRate := shippingRate * qMult
+		if !privateFarm {
+			stoneLayRate *= (1 + (everyoneDeflectorPercent-as.deflector.percent)/100.0) * as.colleggBuffs.ELR
+			stoneShipRate *= as.colleggBuffs.SR
+		}
+		return stoneLayRate, stoneShipRate
+	}
+
+	if hasLesserStones > 0 && as.stones > 0 {
+		pool := []int{
+			as.tachStones[ei.ArtifactSpec_INFERIOR] + as.quantStones[ei.ArtifactSpec_INFERIOR],
+			as.tachStones[ei.ArtifactSpec_LESSER] + as.quantStones[ei.ArtifactSpec_LESSER],
+			as.tachStones[ei.ArtifactSpec_NORMAL] + as.quantStones[ei.ArtifactSpec_NORMAL],
+		}
 		maxPercentage := as.quantStonesPercent * as.tachStonesPercent
 
 		// Empty stone slots assume lowest seen artifact quality.
 		if as.stones != (as.quantStoneSlotted + as.tachStoneSlotted) {
-			// Missing stone value, assign it the lowest seen quantity.
 			stoneDiff := as.stones - (as.quantStoneSlotted + as.tachStoneSlotted)
-			if as.quantStones[ei.ArtifactSpec_INFERIOR] > 0 || as.tachStones[ei.ArtifactSpec_INFERIOR] > 0 {
-				maxPercentage *= float64(stoneDiff) * artifactPercentLevels[ei.ArtifactSpec_INFERIOR]
+			if pool[ei.ArtifactSpec_INFERIOR] > 0 {
+				pool[ei.ArtifactSpec_INFERIOR] += stoneDiff
+				maxPercentage *= math.Pow(artifactPercentLevels[ei.ArtifactSpec_INFERIOR], float64(stoneDiff))
 				as.note = append(as.note, fmt.Sprintf("%d missing stones valued at %1.2f", stoneDiff, artifactPercentLevels[ei.ArtifactSpec_INFERIOR]))
-			} else if as.quantStones[ei.ArtifactSpec_LESSER] > 0 || as.tachStones[ei.ArtifactSpec_LESSER] > 0 {
-				maxPercentage *= float64(stoneDiff) * artifactPercentLevels[ei.ArtifactSpec_LESSER]
+			} else if pool[ei.ArtifactSpec_LESSER] > 0 {
+				pool[ei.ArtifactSpec_LESSER] += stoneDiff
+				maxPercentage *= math.Pow(artifactPercentLevels[ei.ArtifactSpec_LESSER], float64(stoneDiff))
 				as.note = append(as.note, fmt.Sprintf("%d missing stones valued at %1.2f", stoneDiff, artifactPercentLevels[ei.ArtifactSpec_LESSER]))
 			}
 		}
 
-		// We know our total stone slots, so derive average per-stone boost.
 		stoneBonusIncrease = math.Pow(math.E, math.Log(maxPercentage)/float64(as.stones))
+
+		if len(as.ownedTachStones) == 3 && len(as.ownedQuantStones) == 3 && as.stones == as.quantStoneSlotted+as.tachStoneSlotted {
+			capT := [3]int{
+				min(as.ownedTachStones[0], as.stones),
+				min(as.ownedTachStones[1], as.stones),
+				min(as.ownedTachStones[2], as.stones),
+			}
+			capQ := [3]int{
+				min(as.ownedQuantStones[0], as.stones),
+				min(as.ownedQuantStones[1], as.stones),
+				min(as.ownedQuantStones[2], as.stones),
+			}
+			bestT := make([]int, 3)
+			bestQ := make([]int, 3)
+			var bestLR, bestSR float64
+			for t2 := 0; t2 <= capT[2]; t2++ {
+				for t1 := 0; t1 <= min(capT[1], as.stones-t2); t1++ {
+					for t0 := 0; t0 <= min(capT[0], as.stones-t2-t1); t0++ {
+						rem := as.stones - t2 - t1 - t0
+						tMult := math.Pow(artifactPercentLevels[ei.ArtifactSpec_INFERIOR], float64(t0)) *
+							math.Pow(artifactPercentLevels[ei.ArtifactSpec_LESSER], float64(t1)) *
+							math.Pow(artifactPercentLevels[ei.ArtifactSpec_NORMAL], float64(t2))
+						for q2 := 0; q2 <= min(capQ[2], rem); q2++ {
+							for q1 := 0; q1 <= min(capQ[1], rem-q2); q1++ {
+								q0 := rem - q2 - q1
+								if q0 > capQ[0] {
+									continue
+								}
+								qMult := math.Pow(artifactPercentLevels[ei.ArtifactSpec_INFERIOR], float64(q0)) *
+									math.Pow(artifactPercentLevels[ei.ArtifactSpec_LESSER], float64(q1)) *
+									math.Pow(artifactPercentLevels[ei.ArtifactSpec_NORMAL], float64(q2))
+								lr, sr := calcRates(tMult, qMult)
+								curMin := min(lr, sr)
+								if curMin > bestTotal {
+									bestTotal = curMin
+									bestT[0], bestT[1], bestT[2] = t0, t1, t2
+									bestQ[0], bestQ[1], bestQ[2] = q0, q1, q2
+									bestLR = lr
+									bestSR = sr
+								}
+							}
+						}
+					}
+				}
+			}
+
+			actualLR, actualSR := calcRates(as.tachStonesPercent, as.quantStonesPercent)
+			actualMin := min(actualLR, actualSR)
+			isMatch := bestTotal > 0 && math.Abs(actualMin-bestTotal)/bestTotal < 1e-7
+			if isMatch {
+				as.tachWantMix = slices.Clone(as.tachStones)
+				as.quantWantMix = slices.Clone(as.quantStones)
+				as.bestLR = actualLR
+				as.bestSR = actualSR
+			} else {
+				as.tachWantMix = bestT
+				as.quantWantMix = bestQ
+				as.bestLR = bestLR
+				as.bestSR = bestSR
+			}
+			as.tachWant = as.tachWantMix[0] + as.tachWantMix[1] + as.tachWantMix[2]
+			as.quantWant = as.quantWantMix[0] + as.quantWantMix[1] + as.quantWantMix[2]
+			as.exactMixMatch = isMatch
+
+			return stoneBonusIncrease
+		}
+
+		bestT := make([]int, 3)
+		bestQ := make([]int, 3)
+		var bestLR, bestSR float64
+		bestKeepT4Total := 0.0
+		bestKeepT4T := make([]int, 3)
+		bestKeepT4Q := make([]int, 3)
+		var bestKeepT4LR, bestKeepT4SR float64
+		equippedT4 := as.tachStones[ei.ArtifactSpec_NORMAL]
+		for t0 := 0; t0 <= pool[0]; t0++ {
+			q0 := pool[0] - t0
+			for t1 := 0; t1 <= pool[1]; t1++ {
+				q1 := pool[1] - t1
+				for t2 := 0; t2 <= pool[2]; t2++ {
+					q2 := pool[2] - t2
+					tMult := math.Pow(artifactPercentLevels[ei.ArtifactSpec_INFERIOR], float64(t0)) *
+						math.Pow(artifactPercentLevels[ei.ArtifactSpec_LESSER], float64(t1)) *
+						math.Pow(artifactPercentLevels[ei.ArtifactSpec_NORMAL], float64(t2))
+					qMult := math.Pow(artifactPercentLevels[ei.ArtifactSpec_INFERIOR], float64(q0)) *
+						math.Pow(artifactPercentLevels[ei.ArtifactSpec_LESSER], float64(q1)) *
+						math.Pow(artifactPercentLevels[ei.ArtifactSpec_NORMAL], float64(q2))
+					lr, sr := calcRates(tMult, qMult)
+					curMin := min(lr, sr)
+					if curMin > bestTotal {
+						bestTotal = curMin
+						bestT[0], bestT[1], bestT[2] = t0, t1, t2
+						bestQ[0], bestQ[1], bestQ[2] = q0, q1, q2
+						bestLR = lr
+						bestSR = sr
+					}
+					if t2 == equippedT4 && curMin > bestKeepT4Total {
+						bestKeepT4Total = curMin
+						bestKeepT4T[0], bestKeepT4T[1], bestKeepT4T[2] = t0, t1, t2
+						bestKeepT4Q[0], bestKeepT4Q[1], bestKeepT4Q[2] = q0, q1, q2
+						bestKeepT4LR = lr
+						bestKeepT4SR = sr
+					}
+				}
+			}
+		}
+
+		// Prefer keeping the player's equipped T4 stone split when a non-T4-only
+		// swap achieves at least 99% of the unconstrained optimum, so we don't
+		// assume they have spare T4 stones to swap.
+		if bestT[ei.ArtifactSpec_NORMAL] != equippedT4 && bestTotal > 0 && bestKeepT4Total >= bestTotal*0.99 {
+			bestTotal = bestKeepT4Total
+			bestT = bestKeepT4T
+			bestQ = bestKeepT4Q
+			bestLR = bestKeepT4LR
+			bestSR = bestKeepT4SR
+		}
+
+		actualLR, actualSR := calcRates(as.tachStonesPercent, as.quantStonesPercent)
+		actualMin := min(actualLR, actualSR)
+		isMatch := bestTotal > 0 && math.Abs(actualMin-bestTotal)/bestTotal < 1e-7
+
+		if isMatch {
+			as.tachWantMix = slices.Clone(as.tachStones)
+			as.quantWantMix = slices.Clone(as.quantStones)
+			as.bestLR = actualLR
+			as.bestSR = actualSR
+		} else {
+			as.tachWantMix = bestT
+			as.quantWantMix = bestQ
+			as.bestLR = bestLR
+			as.bestSR = bestSR
+		}
+		as.tachWant = as.tachWantMix[0] + as.tachWantMix[1] + as.tachWantMix[2]
+		as.quantWant = as.quantWantMix[0] + as.quantWantMix[1] + as.quantWantMix[2]
+		as.exactMixMatch = isMatch
+
+		return stoneBonusIncrease
 	}
 
 	// Simple search for those with only one average stone bonus value.
 	bestI := 0
 	var bestLR, bestSR float64
 	for i := 0; i <= as.stones; i++ {
-		stoneLayRate := layingRate * math.Pow(stoneBonusIncrease, float64(i))
-		stoneShipRate := shippingRate * math.Pow(stoneBonusIncrease, float64(as.stones-i))
-		if !privateFarm {
-			stoneLayRate *= (1 + (everyoneDeflectorPercent-as.deflector.percent)/100.0) * as.colleggBuffs.ELR
-			stoneShipRate *= as.colleggBuffs.SR
-		}
+		stoneLayRate, stoneShipRate := calcRates(
+			math.Pow(stoneBonusIncrease, float64(i)),
+			math.Pow(stoneBonusIncrease, float64(as.stones-i)),
+		)
 
 		bestMin := min(stoneLayRate, stoneShipRate)
 		if bestMin > bestTotal {
@@ -303,12 +635,10 @@ func applyIdealStoneMix(as *artifactSet, layingRate, shippingRate, everyoneDefle
 	chosenSR := bestSR
 
 	if tStones >= 0 && tStones <= as.stones && bestTotal > 0 {
-		stoneLayRate := layingRate * math.Pow(stoneBonusIncrease, float64(tStones))
-		stoneShipRate := shippingRate * math.Pow(stoneBonusIncrease, float64(as.stones-tStones))
-		if !privateFarm {
-			stoneLayRate *= (1 + (everyoneDeflectorPercent-as.deflector.percent)/100.0) * as.colleggBuffs.ELR
-			stoneShipRate *= as.colleggBuffs.SR
-		}
+		stoneLayRate, stoneShipRate := calcRates(
+			math.Pow(stoneBonusIncrease, float64(tStones)),
+			math.Pow(stoneBonusIncrease, float64(as.stones-tStones)),
+		)
 
 		playerMin := min(stoneLayRate, stoneShipRate)
 		// Check if player's mix is within 1e-7 relative difference of the maximum rate
@@ -323,6 +653,8 @@ func applyIdealStoneMix(as *artifactSet, layingRate, shippingRate, everyoneDefle
 	as.quantWant = as.stones - chosenI
 	as.bestLR = chosenLR
 	as.bestSR = chosenSR
+	qStones := as.quantStones[ei.ArtifactSpec_INFERIOR] + as.quantStones[ei.ArtifactSpec_LESSER] + as.quantStones[ei.ArtifactSpec_NORMAL]
+	as.exactMixMatch = as.tachWant == tStones && as.quantWant == qStones
 
 	return stoneBonusIncrease
 }
@@ -863,12 +1195,13 @@ func renderCoopStatusStonesWithTable(channelID string, contractID string, coopSt
 	needLegend := false
 	anyColleggtibles := false
 	showGlitch := false
-	legendOrder := []string{"🚩", "💎", "🏠", "🧩", "🎣", "🫙"}
+	legendOrder := []string{"🚩", "💎", "🏠", "🧩", "🔹", "🎣", "🫙"}
 	legendText := map[string]string{
 		"🚩": "🚩Research",
 		"💎": "💎Missing",
 		"🏠": "🏠Filling(🐣CR)",
 		"🧩": "🧩T/Q Swap",
+		"🔹": "🔹Non-T4",
 		"🎣": "🎣Away",
 		"🫙": "🫙Silos",
 	}
@@ -884,7 +1217,7 @@ func renderCoopStatusStonesWithTable(channelID string, contractID string, coopSt
 	}
 
 	// 1e15
-	for _, as := range artifactSets {
+	for idx, as := range artifactSets {
 
 		if soloName != "" && strings.ToLower(as.nameRaw) != soloName {
 			continue
@@ -999,7 +1332,25 @@ func renderCoopStatusStonesWithTable(channelID string, contractID string, coopSt
 			}
 		*/
 
+		nonT4Note := formatNonT4StoneNote(as.tachStones, as.quantStones)
+		if nonT4Note != "" {
+			as.note = append(as.note, nonT4Note)
+			artifactSets[idx].note = append(artifactSets[idx].note, nonT4Note)
+			lookupOwnedStonesForNonT4(&as)
+		}
+
+		prevNotesLen := len(as.note)
 		stoneBonusIncrease := applyIdealStoneMix(&as, layingRate, shippingRate, everyoneDeflectorPercent, privateFarm, artifactPercentLevels)
+		if len(as.note) > prevNotesLen {
+			artifactSets[idx].note = append(artifactSets[idx].note, as.note[prevNotesLen:]...)
+		}
+
+		needMixNote := ""
+		if len(as.tachWantMix) > 0 && !as.exactMixMatch {
+			needMixNote = fmt.Sprintf("Need: %s / %s", formatStoneMix(as.tachWantMix, "T"), formatStoneMix(as.quantWantMix, "Q"))
+			as.note = append(as.note, needMixNote)
+			artifactSets[idx].note = append(artifactSets[idx].note, needMixNote)
+		}
 
 		for i := 0; i <= as.stones; i++ {
 			stoneLayRate := layingRate * math.Pow(1.05, float64(i))
@@ -1057,31 +1408,37 @@ func renderCoopStatusStonesWithTable(channelID string, contractID string, coopSt
 
 		qStones := as.quantStones[ei.ArtifactSpec_INFERIOR] + as.quantStones[ei.ArtifactSpec_LESSER] + as.quantStones[ei.ArtifactSpec_NORMAL]
 		tStones := as.tachStones[ei.ArtifactSpec_INFERIOR] + as.tachStones[ei.ArtifactSpec_LESSER] + as.tachStones[ei.ArtifactSpec_NORMAL]
-		if as.quantWant != qStones || as.tachWant != tStones {
+		if !as.exactMixMatch {
 			notes += "🧩"
 			needLegend = true
 			addLegend("🧩")
 			setContractEstimate = false
 		}
 
+		tMatched := as.exactMixMatch || (len(as.tachWantMix) == 0 && as.tachWant == tStones)
+		qMatched := as.exactMixMatch || (len(as.quantWantMix) == 0 && as.quantWant == qStones)
+		if !as.exactMixMatch && len(as.tachWantMix) > 0 {
+			tMatched = slices.Equal(as.tachStones, as.tachWantMix)
+			qMatched = slices.Equal(as.quantStones, as.quantWantMix)
+		}
+
 		displayQ := fmt.Sprintf("%d", as.quantWant)
 		paddingQ := bottools.StringAlignCenter
-		if as.quantWant == qStones {
+		if qMatched {
 			displayQ += "√"
 			paddingQ = bottools.StringAlignRight
 		}
 
 		displayT := fmt.Sprintf("%d", as.tachWant)
 		paddingT := bottools.StringAlignCenter
-		if as.tachWant == tStones {
+		if tMatched {
 			displayT += "√"
 			paddingT = bottools.StringAlignRight
 		}
-		if stoneBonusIncrease != 1.05 {
-			if notes != "" {
-				notes += " "
-			}
-			//notes += fmt.Sprintf("(%1.2f^%d)", stoneBonusIncrease, as.stones)
+		if nonT4Note != "" || stoneBonusIncrease != 1.05 {
+			notes += "🔹"
+			needLegend = true
+			addLegend("🔹")
 		}
 
 		if as.offline != "" {
@@ -1151,6 +1508,12 @@ func renderCoopStatusStonesWithTable(channelID string, contractID string, coopSt
 			if len(as.collegg) > 0 {
 				fmt.Fprintf(&tileBuilder, "🥚: %s\n", strings.Join(as.collegg, ","))
 			}
+			if nonT4Note != "" {
+				fmt.Fprintf(&tileBuilder, "%s\n", nonT4Note)
+			}
+			if needMixNote != "" {
+				fmt.Fprintf(&tileBuilder, "%s\n", needMixNote)
+			}
 			if len(notes) > 0 {
 				for _, n := range strings.Split(notes, ",") {
 					fmt.Fprintf(&tileBuilder, "%s\n", n)
@@ -1199,11 +1562,11 @@ func renderCoopStatusStonesWithTable(channelID string, contractID string, coopSt
 			tableData = append(tableData, strings.Join(statsLine, " "))
 
 			tColor := ""
-			if as.tachWant == tStones {
+			if tMatched {
 				tColor = "green"
 			}
 			qColor := ""
-			if as.quantWant == qStones {
+			if qMatched {
 				qColor = "green"
 			}
 			imgCells := []TableImageCell{

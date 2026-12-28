@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/mkmccarty/TokenTimeBoostBot/src/bottools"
 	"github.com/mkmccarty/TokenTimeBoostBot/src/dc"
+	"github.com/mkmccarty/TokenTimeBoostBot/src/farmerstate"
 )
 
 // buildStonesCache will build a cache of the stones data
@@ -35,13 +37,87 @@ func buildStonesCache(s string, url string, tiles []dc.EmbedField) stonesCache {
 // It still takes a raw session because the boost list redraw is not on the
 // facade yet.
 func sendStonesPage(client dc.Client, e dc.InteractionEvent, newMessage bool, uuidStr string, refresh bool, links bool, toggle bool) {
-	sendStonesPageMode(client, e, newMessage, uuidStr, refresh, links, toggle, "")
+	sendStonesPageMode(client, e, newMessage, uuidStr, refresh, links, toggle, "", false)
 }
 
-func sendStonesPageMode(client dc.Client, e dc.InteractionEvent, newMessage bool, uuidStr string, refresh bool, links bool, toggle bool, mode string) {
+var downloadStonesForRepopulate = DownloadCoopStatusStonesWithTable
+
+var stonesCoopURLPattern = regexp.MustCompile(`https://eicoop-carpet\.netlify\.app/([^/\s)]+)/([^/\s)]+)`)
+
+func extractStonesContractFromEvent(e dc.InteractionEvent) (string, string) {
+	ce, ok := e.(*dc.ComponentEvent)
+	if !ok || ce == nil {
+		return "", ""
+	}
+	for _, text := range ce.MessageTextDisplays() {
+		if m := stonesCoopURLPattern.FindStringSubmatch(text); len(m) == 3 {
+			return m[1], strings.ToLower(m[2])
+		}
+	}
+	if content := ce.MessageContent(); content != "" {
+		if m := stonesCoopURLPattern.FindStringSubmatch(content); len(m) == 3 {
+			return m[1], strings.ToLower(m[2])
+		}
+	}
+	return "", ""
+}
+
+func repopulateStonesCache(e dc.InteractionEvent, uuidStr string, toggleDetails bool) (stonesCache, bool) {
+	channelID := e.ChannelID()
+	contractID, coopID := extractStonesContractFromEvent(e)
+	if contractID == "" || coopID == "" {
+		contract := FindContract(channelID)
+		if contract == nil || contract.ContractID == "" || contract.CoopID == "" {
+			log.Printf("repopulateStonesCache: no contract/coop found for channel %s (uuid=%s)", channelID, uuidStr)
+			return stonesCache{}, false
+		}
+		contractID = contract.ContractID
+		coopID = strings.ToLower(contract.CoopID)
+	}
+	effectiveUserID := farmerstate.GetEffectiveUserID(e.UserID(), channelID)
+	eiID := farmerstate.GetMiscSettingString(effectiveUserID, "encrypted_ei_id")
+	details := farmerstate.GetMiscSettingFlag(effectiveUserID, "stone-details")
+	if toggleDetails {
+		details = !details
+	}
+	useTiles := farmerstate.GetMiscSettingFlag(effectiveUserID, "stone-tiled")
+	imageTable := farmerstate.GetMiscSettingFlag(effectiveUserID, "as-image")
+
+	s1, urls, tiles, imageTableData := downloadStonesForRepopulate(channelID, contractID, coopID, details, "", false, eiID)
+	if tiles == nil {
+		log.Printf("repopulateStonesCache: failed to download stones for %s/%s: %s", contractID, coopID, s1)
+		return stonesCache{}, false
+	}
+
+	cache := buildStonesCache(s1, urls, tiles)
+	cache.uuidStr = uuidStr
+	cache.contractID = contractID
+	cache.coopID = coopID
+	cache.eiID = eiID
+	cache.details = details
+	cache.displayTiles = useTiles
+	cache.imageTable = imageTable
+	cache.tableData = imageTableData
+	cache.sentV2 = true
+
+	stonesCacheMutex.Lock()
+	stonesCacheMap[uuidStr] = cache
+	stonesCacheMutex.Unlock()
+	return cache, true
+}
+
+func sendStonesPageMode(client dc.Client, e dc.InteractionEvent, newMessage bool, uuidStr string, refresh bool, links bool, toggle bool, mode string, toggleDetails bool) {
 	stonesCacheMutex.Lock()
 	cache, exists := stonesCacheMap[uuidStr]
 	stonesCacheMutex.Unlock()
+
+	if !exists {
+		cache, exists = repopulateStonesCache(e, uuidStr, toggleDetails)
+		if exists {
+			// Freshly repopulated; no need to trigger a second download below.
+			refresh = false
+		}
+	}
 
 	if exists && links && cache.url != "" {
 
@@ -125,13 +201,13 @@ func sendStonesPageMode(client dc.Client, e dc.InteractionEvent, newMessage bool
 	}
 
 	if !exists {
-
-		str := fmt.Sprintf("The stones data has expired. Please re-run the %s command.\n", bottools.GetFormattedCommand("stones"))
-		str += e.MessageContent()
+		str := fmt.Sprintf("The stones data has expired. Please re-run the %s command.", bottools.GetFormattedCommand("stones"))
+		if content := e.MessageContent(); content != "" {
+			str += "\n" + content
+		}
 
 		err := e.EditResponse(dc.Message{
-			Content:         str,
-			ComponentsV1:    true,
+			Components:      []dc.LayoutComponent{dc.TextDisplay{Content: str}},
 			ClearComponents: true,
 		})
 		if err != nil {
@@ -434,16 +510,18 @@ func HandleStonesPage(client dc.Client, e *dc.ComponentEvent) {
 
 	if len(reaction) == 3 && reaction[2] == "close" {
 		stonesCacheMutex.Lock()
-		closedCache := stonesCacheMap[reaction[1]]
+		closedCache, hadCache := stonesCacheMap[reaction[1]]
 		delete(stonesCacheMap, reaction[1])
 		stonesCacheMutex.Unlock()
 
 		updateMsg := dc.Message{
 			ClearComponents: true,
 		}
-		if closedCache.sentV2 {
+		if closedCache.sentV2 || !hadCache {
 			if len(closedCache.lastComponents) > 0 {
 				updateMsg.Components = closedCache.lastComponents
+			} else if preserved := e.MessageComponentsWithoutActionRows(); len(preserved) > 0 {
+				updateMsg.Components = preserved
 			} else {
 				updateMsg.Components = []dc.LayoutComponent{dc.TextDisplay{Content: "Stones Report closed."}}
 			}
@@ -471,21 +549,24 @@ func HandleStonesPage(client dc.Client, e *dc.ComponentEvent) {
 	if len(reaction) == 3 && reaction[2] == "toggle" {
 		toggle = true
 	}
+	toggleDetails := false
 	if len(reaction) == 3 && reaction[2] == "details" {
 		stonesCacheMutex.Lock()
 		if cache, exists := stonesCacheMap[reaction[1]]; exists {
 			cache.details = !cache.details
 			stonesCacheMap[reaction[1]] = cache
+			refresh = true
+		} else {
+			toggleDetails = true
 		}
 		stonesCacheMutex.Unlock()
-		refresh = true
 	}
 	mode := ""
 	if len(reaction) == 4 && reaction[2] == "mode" {
 		mode = reaction[3]
 	}
 
-	sendStonesPageMode(client, e, false, reaction[1], refresh, links, toggle, mode)
+	sendStonesPageMode(client, e, false, reaction[1], refresh, links, toggle, mode, toggleDetails)
 }
 
 // getStonesComponents returns the action row buttons for the stones report.

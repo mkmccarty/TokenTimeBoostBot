@@ -469,6 +469,18 @@ func (e *ComponentEvent) MessageComponentsKeepingButtons(customIDPrefixes ...str
 	return kept
 }
 
+// MessageTextDisplays returns the text content of all top-level TextDisplay
+// components on the message.
+func (e *ComponentEvent) MessageTextDisplays() []string {
+	var texts []string
+	for _, component := range e.event.Message.Components {
+		if td, ok := component.(discord.TextDisplayComponent); ok {
+			texts = append(texts, td.Content)
+		}
+	}
+	return texts
+}
+
 // FirstThumbnailURL returns the URL of the first Thumbnail accessory found in
 // the message's top-level Section components, or "" if none is present.
 func (e *ComponentEvent) FirstThumbnailURL() string {
