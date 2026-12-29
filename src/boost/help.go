@@ -90,15 +90,17 @@ func GetAttributions() *dc.Embed {
 
 // GetHelp will return the help string for the contract
 func GetHelp(client dc.Client, guildID string, channelID string, userID string) *dc.Embed {
-	userCmd := false
+	userCmd := guildID == "" || client == nil
 	var field []dc.EmbedField
 
 	var builder strings.Builder
 	var footer strings.Builder
 
-	_, errch := client.Channel(channelID)
-	if errch != nil {
-		userCmd = true
+	if !userCmd {
+		ch, errch := client.Channel(channelID)
+		if errch != nil || (ch != nil && ch.GuildID == "") {
+			userCmd = true
+		}
 	}
 
 	if !userCmd {
