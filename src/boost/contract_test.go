@@ -354,6 +354,38 @@ func TestCreateContractPlaystyleBoostOrder(t *testing.T) {
 	if contract3.BoostOrder != ContractOrderSignup {
 		t.Errorf("expected default boost order for Chill playstyle to be ContractOrderSignup (%d), got %d", ContractOrderSignup, contract3.BoostOrder)
 	}
+
+	// Case 4: boostOrder is -1 (not specified) and PlayStyle is Fastrun.
+	// It should default to ContractOrderIHRFuzzy.
+	channelID4 := "channel-123-4"
+	contract4, err := CreateContract(client, contractID, "coop-order-test-4", ContractPlaystyleFastrun, 10, -1, guildID, channelID4, []string{creatorUserID}, creatorUserID, time.Now(), time.Now())
+	if err != nil {
+		t.Fatalf("Failed to create contract: %v", err)
+	}
+	defer func() {
+		ContractsMutex.Lock()
+		delete(Contracts, contract4.ContractHash)
+		ContractsMutex.Unlock()
+	}()
+	if contract4.BoostOrder != ContractOrderIHRFuzzy {
+		t.Errorf("expected default boost order for Fastrun playstyle to be ContractOrderIHRFuzzy (%d), got %d", ContractOrderIHRFuzzy, contract4.BoostOrder)
+	}
+
+	// Case 5: boostOrder is explicitly ContractOrderRandom (2) and PlayStyle is Fastrun.
+	// It should override the default playstyle boost order and remain ContractOrderRandom.
+	channelID5 := "channel-123-5"
+	contract5, err := CreateContract(client, contractID, "coop-order-test-5", ContractPlaystyleFastrun, 10, ContractOrderRandom, guildID, channelID5, []string{creatorUserID}, creatorUserID, time.Now(), time.Now())
+	if err != nil {
+		t.Fatalf("Failed to create contract: %v", err)
+	}
+	defer func() {
+		ContractsMutex.Lock()
+		delete(Contracts, contract5.ContractHash)
+		ContractsMutex.Unlock()
+	}()
+	if contract5.BoostOrder != ContractOrderRandom {
+		t.Errorf("expected explicit boost order ContractOrderRandom (%d) to override Fastrun playstyle, got %d", ContractOrderRandom, contract5.BoostOrder)
+	}
 }
 
 func TestMultipleTBDContracts(t *testing.T) {
@@ -928,6 +960,28 @@ func TestHandleContractSettingsReactionsLeaderboardStyle(t *testing.T) {
 	}
 	if contract.Style&ContractFlagFastrun != 0 {
 		t.Errorf("expected ContractFlagFastrun to be cleared after explicit banker selection, style: %x", contract.Style)
+	}
+
+	// Switch play style from leaderboard to fastrun: should clear AwayWatch, ensure Fastrun style, and default to ContractOrderIHRFuzzy
+	contract.Style |= ContractFlagAwayWatch
+	contract.BoostOrder = ContractOrderSignup
+	fastrunEv := dctest.ComponentSelectEvent("cs_#play#"+contract.ContractHash, "fastrun")
+	HandleContractSettingsReactions(client, fastrunEv)
+
+	if contract.PlayStyle != ContractPlaystyleFastrun {
+		t.Errorf("expected PlayStyle to be ContractPlaystyleFastrun (%d), got %d", ContractPlaystyleFastrun, contract.PlayStyle)
+	}
+	if contract.Style&ContractFlagFastrun == 0 {
+		t.Errorf("expected ContractFlagFastrun to be set when switching to fastrun, style: %x", contract.Style)
+	}
+	if contract.Style&ContractFlagBanker != 0 {
+		t.Errorf("expected ContractFlagBanker to be cleared when switching to fastrun, style: %x", contract.Style)
+	}
+	if contract.Style&ContractFlagAwayWatch != 0 {
+		t.Errorf("expected ContractFlagAwayWatch to be cleared when switching from leaderboard to fastrun, style: %x", contract.Style)
+	}
+	if contract.BoostOrder != ContractOrderIHRFuzzy {
+		t.Errorf("expected BoostOrder to be ContractOrderIHRFuzzy (%d) when switching to fastrun, got %d", ContractOrderIHRFuzzy, contract.BoostOrder)
 	}
 }
 
