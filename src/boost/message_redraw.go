@@ -140,7 +140,7 @@ func bumpCRMessages(client dc.Client, contract *Contract) {
 		newRequesters := getActiveCRRequesters(contract)
 		contract.mutex.Unlock()
 
-		if msg.Content == "" && len(msg.Embeds) == 0 {
+		if len(msg.Components) == 0 && msg.Content == "" && len(msg.Embeds) == 0 {
 			continue
 		}
 
@@ -175,36 +175,51 @@ func bumpCRMessages(client dc.Client, contract *Contract) {
 
 			newMsgLink := fmt.Sprintf("https://discord.com/channels/%s/%s/%s", location.GuildID, location.ChannelID, newMsg.ID)
 			moveText := fmt.Sprintf("-# Chicken Run request moved: [View updated message](%s)", newMsgLink)
-			var embeds []dc.Embed
-			clearEmbeds := true
-			if compText := formatCompletedCRRequestersText(contract, droppedCompleted); compText != "" {
-				embeds = []dc.Embed{
-					{
-						Description: fmt.Sprintf("%s\n%s", compText, moveText),
-						Color:       0x00ff00,
+			compText := formatCompletedCRRequestersText(contract, droppedCompleted)
+			var redirectMsg dc.Message
+			if compText != "" {
+				redirectMsg = dc.Message{
+					Components: []dc.LayoutComponent{
+						dc.Container{
+							AccentColor: 0x00ff00,
+							Components: []dc.ContainerSubComponent{
+								dc.TextDisplay{Content: fmt.Sprintf("%s\n%s", compText, moveText)},
+							},
+						},
 					},
+					ClearEmbeds:     true,
+					AllowedMentions: &dc.AllowedMentions{},
 				}
-				clearEmbeds = false
-				moveText = ""
+			} else {
+				redirectMsg = dc.Message{
+					Components: []dc.LayoutComponent{
+						dc.TextDisplay{Content: moveText},
+					},
+					ClearEmbeds:     true,
+					AllowedMentions: &dc.AllowedMentions{},
+				}
 			}
-			if _, err := client.EditMessage(location.ChannelID, existingMsgID, dc.Message{
-				Content:         moveText,
-				Embeds:          embeds,
-				ComponentsV1:    true,
-				ClearComponents: true,
-				ClearEmbeds:     clearEmbeds,
-				AllowedMentions: &dc.AllowedMentions{},
-			}); err != nil {
+			if _, err := client.EditMessage(location.ChannelID, existingMsgID, redirectMsg); err != nil {
+				// Fallback in case old message was Components V1
 				fallbackText := moveText
-				if len(embeds) > 0 {
-					fallbackText = embeds[0].Description
-				}
-				movedComponents := []dc.LayoutComponent{
-					dc.TextDisplay{Content: fallbackText},
+				var embeds []dc.Embed
+				clearEmbeds := true
+				if compText != "" {
+					embeds = []dc.Embed{
+						{
+							Description: fmt.Sprintf("%s\n%s", compText, moveText),
+							Color:       0x00ff00,
+						},
+					}
+					clearEmbeds = false
+					fallbackText = ""
 				}
 				if _, err2 := client.EditMessage(location.ChannelID, existingMsgID, dc.Message{
-					Components:      movedComponents,
-					ClearEmbeds:     true,
+					Content:         fallbackText,
+					Embeds:          embeds,
+					ComponentsV1:    true,
+					ClearComponents: true,
+					ClearEmbeds:     clearEmbeds,
 					AllowedMentions: &dc.AllowedMentions{},
 				}); err2 != nil {
 					log.Printf("bumpCRMessages edit old error: contractHash=%s channelID=%s messageID=%s error=%v",

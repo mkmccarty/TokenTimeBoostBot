@@ -606,16 +606,29 @@ func buttonReactionRunChickensForTarget(client dc.Client, contract *Contract, cU
 			var lastNewRequesters []string
 			for _, location := range contract.Location {
 				contract.mutex.Lock()
+				pingMsg := buildCRPingHeaderMessage(contract, location.RoleMention)
 				msg, _ := buildCRMessage(contract, location.RoleMention)
 				existingMsgID := contract.CRMessageIDs[location.ChannelID]
 				newRequesters := getActiveCRRequesters(contract)
 				contract.mutex.Unlock()
 
-				if msg.Content == "" && len(msg.Embeds) == 0 {
+				if len(msg.Components) == 0 && msg.Content == "" && len(msg.Embeds) == 0 {
 					continue
 				}
 
-				// Always post a new message to bump the CR requests
+				// Send initial V1 header message so mobile/wearable push notifications display text.
+				if pingMsg.Content != "" && !isCRCompletionMessage(msg) {
+					pingMsg.AllowedMentions = &dc.AllowedMentions{
+						Parse: []dc.MentionType{dc.MentionRoles, dc.MentionUsers},
+					}
+					if _, err := client.SendMessage(location.ChannelID, pingMsg); err != nil {
+						log.Printf("Error sending CR ping header message: contractHash=%s channelID=%s userID=%s error=%v",
+							contract.ContractHash, location.ChannelID, userID, err)
+						continue
+					}
+				}
+
+				// Immediately follow up with the V2 dialog message (only this message ID is tracked).
 				msg.AllowedMentions = &dc.AllowedMentions{
 					Parse: []dc.MentionType{dc.MentionRoles, dc.MentionUsers},
 				}
@@ -648,40 +661,53 @@ func buttonReactionRunChickensForTarget(client dc.Client, contract *Contract, cU
 						}
 					}
 
-					// Replace old message with a redirect to the new one
+					// Replace old message with a redirect to the new V2 message
 					newMsgLink := fmt.Sprintf("https://discord.com/channels/%s/%s/%s", location.GuildID, location.ChannelID, newMsg.ID)
 					moveText := fmt.Sprintf("-# Chicken Run request moved: [View updated message](%s)", newMsgLink)
-					var embeds []dc.Embed
-					clearEmbeds := true
+					var redirectMsg dc.Message
 					if compText := formatCompletedCRRequestersText(contract, droppedCompleted); compText != "" {
-						embeds = []dc.Embed{
-							{
-								Description: fmt.Sprintf("%s\n%s", compText, moveText),
-								Color:       0x00ff00,
+						redirectMsg = dc.Message{
+							Components: []dc.LayoutComponent{
+								dc.Container{
+									AccentColor: 0x00ff00,
+									Components: []dc.ContainerSubComponent{
+										dc.TextDisplay{Content: fmt.Sprintf("%s\n%s", compText, moveText)},
+									},
+								},
 							},
+							ClearEmbeds:     true,
+							AllowedMentions: &dc.AllowedMentions{},
 						}
-						clearEmbeds = false
-						moveText = ""
+					} else {
+						redirectMsg = dc.Message{
+							Components: []dc.LayoutComponent{
+								dc.TextDisplay{Content: moveText},
+							},
+							ClearEmbeds:     true,
+							AllowedMentions: &dc.AllowedMentions{},
+						}
 					}
-					if _, err := client.EditMessage(location.ChannelID, existingMsgID, dc.Message{
-						Content:         moveText,
-						Embeds:          embeds,
-						ComponentsV1:    true,
-						ClearComponents: true,
-						ClearEmbeds:     clearEmbeds,
-						AllowedMentions: &dc.AllowedMentions{},
-					}); err != nil {
-						// Fallback in case old message was Components V2
+					if _, err := client.EditMessage(location.ChannelID, existingMsgID, redirectMsg); err != nil {
+						// Fallback in case old message was Components V1
 						fallbackText := moveText
-						if len(embeds) > 0 {
-							fallbackText = embeds[0].Description
-						}
-						movedComponents := []dc.LayoutComponent{
-							dc.TextDisplay{Content: fallbackText},
+						var embeds []dc.Embed
+						clearEmbeds := true
+						if compText := formatCompletedCRRequestersText(contract, droppedCompleted); compText != "" {
+							embeds = []dc.Embed{
+								{
+									Description: fmt.Sprintf("%s\n%s", compText, moveText),
+									Color:       0x00ff00,
+								},
+							}
+							clearEmbeds = false
+							fallbackText = ""
 						}
 						if _, err2 := client.EditMessage(location.ChannelID, existingMsgID, dc.Message{
-							Components:      movedComponents,
-							ClearEmbeds:     true,
+							Content:         fallbackText,
+							Embeds:          embeds,
+							ComponentsV1:    true,
+							ClearComponents: true,
+							ClearEmbeds:     clearEmbeds,
 							AllowedMentions: &dc.AllowedMentions{},
 						}); err2 != nil {
 							log.Printf("Error editing old CR message: contractHash=%s channelID=%s messageID=%s error=%v",
@@ -806,7 +832,19 @@ func getActiveCRRequesters(contract *Contract) []string {
 
 // isCRCompletionMessage reports whether msg is the collapsed green-bar completion dialog.
 func isCRCompletionMessage(msg dc.Message) bool {
-	return msg.ClearComponents && len(msg.Embeds) == 1 && msg.Embeds[0].Color == 0x00ff00
+	if msg.ClearComponents && len(msg.Embeds) == 1 && msg.Embeds[0].Color == 0x00ff00 {
+		return true
+	}
+	if !msg.ComponentsV1 && len(msg.Components) == 1 {
+		if c, ok := msg.Components[0].(dc.Container); ok && c.AccentColor == 0x00ff00 {
+			if len(c.Components) == 1 {
+				if td, ok := c.Components[0].(dc.TextDisplay); ok && strings.Contains(td.Content, "complete!") {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // markCRCompletedShown records that the given requesters were shown in a green-bar completion message
@@ -838,11 +876,11 @@ func editCRMessage(client dc.Client, contract *Contract, channelID, targetMsgID 
 	}
 
 	msg, allowedMentions := buildCRMessage(contract, roleMention)
-	if msg.Content == "" && len(msg.Embeds) == 0 {
+	if len(msg.Components) == 0 && msg.Content == "" && len(msg.Embeds) == 0 {
 		msg = dc.Message{
-			Content:         "-# Chicken Run request expired.",
-			ComponentsV1:    true,
-			ClearComponents: true,
+			Components: []dc.LayoutComponent{
+				dc.TextDisplay{Content: "-# Chicken Run request expired."},
+			},
 			ClearEmbeds:     true,
 			AllowedMentions: &dc.AllowedMentions{},
 		}
@@ -908,15 +946,9 @@ func formatCompletedCRRequestersText(contract *Contract, requesterIDs []string) 
 	}
 }
 
-// buildCRMessage builds the V1 message (Content + Embed + ActionRows) for the chicken run message.
-// Also returns the combined set of user IDs that should receive mention highlights (players still missing runs).
-func buildCRMessage(contract *Contract, roleMention string) (dc.Message, []string) {
-	requesters := getActiveCRRequesters(contract)
-	if len(requesters) == 0 {
-		return dc.Message{}, nil
-	}
-
-	// Find the most recent incomplete requester by RunChickensTime, or latest overall if all complete
+// getLatestCRRequester returns the most recent incomplete requester by RunChickensTime,
+// or the most recent requester overall if all active requesters are complete.
+func getLatestCRRequester(contract *Contract, requesters []string) *Booster {
 	var latestRequester *Booster
 	for _, id := range requesters {
 		b := contract.Boosters[id]
@@ -938,7 +970,46 @@ func buildCRMessage(contract *Contract, roleMention string) (dc.Message, []strin
 			}
 		}
 	}
-	latestName := resolveCRDisplayName(latestRequester)
+	return latestRequester
+}
+
+// buildCRPingHeaderMessage builds the V1 ping header message for mobile/wearable notifications.
+// This message is sent before the V2 dialog and is not tracked in CRMessageIDs.
+func buildCRPingHeaderMessage(contract *Contract, roleMention string) dc.Message {
+	requesters := getActiveCRRequesters(contract)
+	if len(requesters) == 0 {
+		return dc.Message{}
+	}
+	latestName := resolveCRDisplayName(getLatestCRRequester(contract, requesters))
+
+	var tipText string
+	if contract.CRNoticeCount < 2 {
+		tipText = "\n-# 💡 Use the Boost Menu to indicate you aren't holding runs."
+	}
+
+	mentionSuffix := ""
+	if roleMention != "" {
+		mentionSuffix = " " + roleMention
+	}
+
+	pingHeader := fmt.Sprintf(
+		"**%s** is requesting chicken runs%s!\n-# Check for trucks and incoming tokens before visiting.%s",
+		latestName, mentionSuffix, tipText,
+	)
+
+	return dc.Message{
+		Content:      pingHeader,
+		ComponentsV1: true,
+	}
+}
+
+// buildCRMessage builds the V2 message (Container + ActionRows) for the chicken run tracking dialog.
+// Also returns the combined set of user IDs that should receive mention highlights (players still missing runs).
+func buildCRMessage(contract *Contract, roleMention string) (dc.Message, []string) {
+	requesters := getActiveCRRequesters(contract)
+	if len(requesters) == 0 {
+		return dc.Message{}, nil
+	}
 
 	worstPct := 0.0
 	var requesterLines []string
@@ -1017,37 +1088,9 @@ func buildCRMessage(contract *Contract, roleMention string) (dc.Message, []strin
 		}
 	}
 
-	var tipText string
-	if contract.CRNoticeCount < 2 {
-		tipText = "\n-# 💡 Use the Boost Menu to indicate you aren't holding runs."
-	}
-
-	var waitingText string
-	if (contract.PlayStyle == ContractPlaystyleLeaderboard || contract.PlayStyle == ContractPlaystyleFastrun) &&
-		len(allAllowedMentions) > 0 && len(allAllowedMentions) < 11 {
-		waitingMentions := make([]string, 0, len(allAllowedMentions))
-		for _, id := range allAllowedMentions {
-			if nb := contract.Boosters[id]; nb != nil && strings.HasPrefix(nb.Mention, "<@") {
-				waitingMentions = append(waitingMentions, nb.Mention)
-			} else {
-				waitingMentions = append(waitingMentions, fmt.Sprintf("<@%s>", id))
-			}
-		}
-		waitingText = fmt.Sprintf("\n-# Waiting: %s", strings.Join(waitingMentions, " "))
-	}
-
-	mentionSuffix := ""
-	if roleMention != "" {
-		mentionSuffix = " " + roleMention
-	}
-
-	pingHeader := fmt.Sprintf(
-		"**%s** is requesting chicken runs%s!\n-# Check for trucks and incoming tokens before visiting.%s%s\n",
-		latestName, mentionSuffix, tipText, waitingText,
-	)
 	accentColor := crColorFromPct(worstPct)
 
-	// All requesters done, collapse into a single embed with completion notice
+	// All requesters done, collapse into a single container with completion notice
 	if !hasIncomplete {
 		suffix := ""
 		if roleMention != "" {
@@ -1075,18 +1118,30 @@ func buildCRMessage(contract *Contract, roleMention string) (dc.Message, []strin
 		}
 
 		return dc.Message{
-			Embeds: []dc.Embed{
-				{
-					Description: completionMsg,
-					Color:       accentColor,
+			Components: []dc.LayoutComponent{
+				dc.Container{
+					AccentColor: accentColor,
+					Components: []dc.ContainerSubComponent{
+						dc.TextDisplay{Content: completionMsg},
+					},
 				},
 			},
-			ComponentsV1:    true,
-			ClearComponents: true,
+			ClearEmbeds: true,
 		}, nil
 	}
 
-	var components []dc.LayoutComponent
+	containerComps := make([]dc.ContainerSubComponent, 0, len(requesterLines)+1)
+	containerComps = append(containerComps, dc.TextDisplay{Content: "### Active Chicken Run Requests"})
+	for _, line := range requesterLines {
+		containerComps = append(containerComps, dc.TextDisplay{Content: line})
+	}
+
+	components := []dc.LayoutComponent{
+		dc.Container{
+			AccentColor: accentColor,
+			Components:  containerComps,
+		},
+	}
 
 	// Up to 2 rows of 5 buttons
 	for i := 0; i < len(buttons); i += 5 {
@@ -1109,17 +1164,9 @@ func buildCRMessage(contract *Contract, roleMention string) (dc.Message, []strin
 		})
 	}
 
-	embed := dc.Embed{
-		Title:       "Active Chicken Run Requests",
-		Description: strings.Join(requesterLines, "\n"),
-		Color:       accentColor,
-	}
-
 	return dc.Message{
-		Content:      pingHeader,
-		Embeds:       []dc.Embed{embed},
-		Components:   components,
-		ComponentsV1: true,
+		Components:  components,
+		ClearEmbeds: true,
 	}, allAllowedMentions
 }
 

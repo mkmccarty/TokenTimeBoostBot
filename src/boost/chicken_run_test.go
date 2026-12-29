@@ -120,6 +120,26 @@ func TestRanCoopAndBuildChickenRunLists(t *testing.T) {
 	}
 }
 
+func crMessageText(msg dc.Message) string {
+	var parts []string
+	if msg.Content != "" {
+		parts = append(parts, msg.Content)
+	}
+	for _, comp := range msg.Components {
+		switch v := comp.(type) {
+		case dc.TextDisplay:
+			parts = append(parts, v.Content)
+		case dc.Container:
+			for _, sub := range v.Components {
+				if td, ok := sub.(dc.TextDisplay); ok {
+					parts = append(parts, td.Content)
+				}
+			}
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
 func TestBuildCRMessageComponentsTipAndButtons(t *testing.T) {
 	c := &Contract{
 		ContractHash:  "test-hash-2",
@@ -138,38 +158,44 @@ func TestBuildCRMessageComponentsTipAndButtons(t *testing.T) {
 		},
 	}
 
-	// First display (CRNoticeCount = 0): should contain helper tip
+	// First display (CRNoticeCount = 0): V1 ping header contains helper tip
+	pingMsg := buildCRPingHeaderMessage(c, "@CoopRole")
+	if pingMsg.Content == "" {
+		t.Fatalf("expected ping header Content, got none")
+	}
+	if !pingMsg.ComponentsV1 {
+		t.Errorf("expected ping header ComponentsV1 to be true")
+	}
+	if !strings.HasPrefix(pingMsg.Content, "**Player1** is requesting chicken runs @CoopRole!") {
+		t.Errorf("expected header to start with '**Player1** is requesting chicken runs @CoopRole!', got: %s", pingMsg.Content)
+	}
+	if !strings.Contains(pingMsg.Content, "💡 Use the Boost Menu to indicate you aren't holding runs.") {
+		t.Errorf("expected header to contain helper tip when CRNoticeCount < 2, got: %s", pingMsg.Content)
+	}
+
+	// V2 tracking dialog has Container without top-level Content or Embeds
 	msg, _ := buildCRMessage(c, "@CoopRole")
-	if msg.Content == "" {
-		t.Fatalf("expected message Content, got none")
+	if msg.ComponentsV1 {
+		t.Errorf("expected V2 tracking message (ComponentsV1=false)")
 	}
-	if !strings.HasPrefix(msg.Content, "**Player1** is requesting chicken runs @CoopRole!") {
-		t.Errorf("expected header to start with '**Player1** is requesting chicken runs @CoopRole!', got: %s", msg.Content)
+	if msg.Content != "" || len(msg.Embeds) != 0 {
+		t.Errorf("expected V2 message to have no Content or Embeds, got content=%q embeds=%d", msg.Content, len(msg.Embeds))
 	}
-	if !slices.Contains([]rune(msg.Content), rune('-')) || !strings.Contains(msg.Content, "💡 Use the Boost Menu to indicate you aren't holding runs.") {
-		t.Errorf("expected header to contain helper tip when CRNoticeCount < 2, got: %s", msg.Content)
-	}
-	if !msg.ComponentsV1 {
-		t.Errorf("expected ComponentsV1 to be true")
-	}
-	if len(msg.Embeds) != 1 {
-		t.Fatalf("expected 1 embed, got %d", len(msg.Embeds))
-	}
-	if msg.Embeds[0].Title != "Active Chicken Run Requests" {
-		t.Errorf("expected embed title 'Active Chicken Run Requests', got %s", msg.Embeds[0].Title)
+	if !strings.Contains(crMessageText(msg), "### Active Chicken Run Requests") {
+		t.Errorf("expected container header '### Active Chicken Run Requests', got: %s", crMessageText(msg))
 	}
 
 	// Without role mention: mention should be omitted cleanly
-	msgNoRole, _ := buildCRMessage(c, "")
-	if !strings.HasPrefix(msgNoRole.Content, "**Player1** is requesting chicken runs!\n") {
-		t.Errorf("expected header without role to start with '**Player1** is requesting chicken runs!\\n', got: %s", msgNoRole.Content)
+	pingNoRole := buildCRPingHeaderMessage(c, "")
+	if !strings.HasPrefix(pingNoRole.Content, "**Player1** is requesting chicken runs!\n") {
+		t.Errorf("expected header without role to start with '**Player1** is requesting chicken runs!\\n', got: %s", pingNoRole.Content)
 	}
 
 	// After 2 displays (CRNoticeCount = 2): should NOT contain helper tip
 	c.CRNoticeCount = 2
-	msg2, _ := buildCRMessage(c, "@CoopRole")
-	if strings.Contains(msg2.Content, "Use the Boost Menu to indicate you aren't holding runs.") {
-		t.Errorf("expected header NOT to contain helper tip when CRNoticeCount >= 2, got: %s", msg2.Content)
+	pingMsg2 := buildCRPingHeaderMessage(c, "@CoopRole")
+	if strings.Contains(pingMsg2.Content, "Use the Boost Menu to indicate you aren't holding runs.") {
+		t.Errorf("expected header NOT to contain helper tip when CRNoticeCount >= 2, got: %s", pingMsg2.Content)
 	}
 }
 
@@ -195,17 +221,15 @@ func TestBuildCRMessageComponentsCompleted(t *testing.T) {
 	if len(allowedMentions) != 0 {
 		t.Errorf("expected no allowed mentions when all complete, got %v", allowedMentions)
 	}
-	if !msg.ComponentsV1 {
-		t.Errorf("expected ComponentsV1 to be true")
+	if msg.ComponentsV1 {
+		t.Errorf("expected V2 completion container (ComponentsV1=false)")
 	}
-	if !msg.ClearComponents {
-		t.Errorf("expected ClearComponents to be true")
+	if !isCRCompletionMessage(msg) {
+		t.Errorf("expected isCRCompletionMessage to return true for V2 completion container")
 	}
-	if len(msg.Embeds) != 1 {
-		t.Fatalf("expected 1 embed when complete, got %d", len(msg.Embeds))
-	}
-	if msg.Embeds[0].Description == "" || !strings.Contains(msg.Embeds[0].Description, "Player1") {
-		t.Errorf("expected completion message with Player1, got %q", msg.Embeds[0].Description)
+	text := crMessageText(msg)
+	if text == "" || !strings.Contains(text, "Player1") {
+		t.Errorf("expected completion message with Player1, got %q", text)
 	}
 }
 
@@ -243,35 +267,36 @@ func TestBuildCRMessageMultipleRequestersCarriedAlongUntilAllComplete(t *testing
 
 	// State: user1 has runs from user2 and user3 -> user1 has 0 missing (complete!).
 	// user2 has runs from neither user1 nor user3 -> user2 has 2 missing (incomplete).
+	pingMsg := buildCRPingHeaderMessage(c, "@role")
 	msg, allowedMentions := buildCRMessage(c, "@role")
 
 	// 1. Check that the dialog is NOT collapsed to completion because user2 is still waiting
-	if msg.ClearComponents {
-		t.Errorf("expected ClearComponents to be false while user2 is still waiting")
+	if isCRCompletionMessage(msg) {
+		t.Errorf("expected dialog NOT to be collapsed while user2 is still waiting")
 	}
-	if len(msg.Embeds) != 1 {
-		t.Fatalf("expected 1 embed, got %d", len(msg.Embeds))
+	if msg.ComponentsV1 {
+		t.Errorf("expected V2 tracking message (ComponentsV1=false)")
 	}
 
-	// 2. Both Player1 and Player2 must be listed in the embed description
-	desc := msg.Embeds[0].Description
+	// 2. Both Player1 and Player2 must be listed in the container
+	desc := crMessageText(msg)
 	if !strings.Contains(desc, "Player1") {
-		t.Errorf("expected completed Player1 to be carried along in embed, got: %s", desc)
+		t.Errorf("expected completed Player1 to be carried along in container, got: %s", desc)
 	}
 	if !strings.Contains(desc, "Player2") {
-		t.Errorf("expected incomplete Player2 to be listed in embed, got: %s", desc)
+		t.Errorf("expected incomplete Player2 to be listed in container, got: %s", desc)
 	}
 	if !strings.Contains(desc, "0️⃣ **Player1 (2/2)**") {
 		t.Errorf("expected Player1 to be listed with 0 missing, got: %s", desc)
 	}
 
 	// 3. Only Player2 should have a button, Player1 should not have a button
-	if len(msg.Components) == 0 {
-		t.Fatalf("expected components for incomplete requester")
+	if len(msg.Components) < 2 {
+		t.Fatalf("expected container + button ActionRow for incomplete requester, got %d components", len(msg.Components))
 	}
-	row, ok := msg.Components[0].(dc.ActionRow)
+	row, ok := msg.Components[1].(dc.ActionRow)
 	if !ok {
-		t.Fatalf("expected ActionRow, got %T", msg.Components[0])
+		t.Fatalf("expected ActionRow at index 1, got %T", msg.Components[1])
 	}
 	if len(row.Components) != 1 {
 		t.Fatalf("expected exactly 1 button for Player2, got %d", len(row.Components))
@@ -281,9 +306,9 @@ func TestBuildCRMessageMultipleRequestersCarriedAlongUntilAllComplete(t *testing
 		t.Errorf("expected button for user2, got button customID=%s", btn.CustomID)
 	}
 
-	// 4. Header should indicate Player2 is requesting (since user2 is incomplete)
-	if !strings.Contains(msg.Content, "Player2") {
-		t.Errorf("expected ping header to name Player2 who still needs runs, got: %s", msg.Content)
+	// 4. V1 ping header should indicate Player2 is requesting (since user2 is incomplete)
+	if !strings.Contains(pingMsg.Content, "Player2") {
+		t.Errorf("expected ping header to name Player2 who still needs runs, got: %s", pingMsg.Content)
 	}
 	if len(allowedMentions) == 0 {
 		t.Errorf("expected allowed mentions for user2's missing runners")
@@ -297,13 +322,10 @@ func TestBuildCRMessageMultipleRequestersCarriedAlongUntilAllComplete(t *testing
 	if len(mentionsCompleted) != 0 {
 		t.Errorf("expected no allowed mentions when all completed, got %v", mentionsCompleted)
 	}
-	if !msgCompleted.ClearComponents {
-		t.Errorf("expected ClearComponents to be true when all completed")
+	if !isCRCompletionMessage(msgCompleted) {
+		t.Errorf("expected completion container when all completed")
 	}
-	if len(msgCompleted.Embeds) != 1 {
-		t.Fatalf("expected 1 embed when complete, got %d", len(msgCompleted.Embeds))
-	}
-	compDesc := msgCompleted.Embeds[0].Description
+	compDesc := crMessageText(msgCompleted)
 	if !strings.Contains(compDesc, "Player1") || !strings.Contains(compDesc, "Player2") {
 		t.Errorf("expected completion message to include both Player1 and Player2, got: %s", compDesc)
 	}
@@ -611,7 +633,8 @@ func TestChickenRunMigrationCleansUpOldMessage(t *testing.T) {
 	// 3. Verify EditMessage was called on firstMsgID to migrate and clean it up
 	var editedMsg *dc.Message
 	for _, m := range client.EditedMessages {
-		if strings.Contains(m.Content, "Chicken Run request moved") && strings.Contains(m.Content, secondMsgID) {
+		text := crMessageText(m)
+		if strings.Contains(text, "Chicken Run request moved") && strings.Contains(text, secondMsgID) {
 			editedMsg = &m
 			break
 		}
@@ -619,11 +642,18 @@ func TestChickenRunMigrationCleansUpOldMessage(t *testing.T) {
 	if editedMsg == nil {
 		t.Fatalf("expected an edit call redirecting to %s, got edits: %+v", secondMsgID, client.EditedMessages)
 	}
-	if !editedMsg.ClearComponents {
-		t.Errorf("expected ClearComponents: true on migrated message")
-	}
 	if !editedMsg.ClearEmbeds {
 		t.Errorf("expected ClearEmbeds: true on migrated message")
+	}
+	// Each CR request posts 2 messages (V1 ping header + V2 tracked dialog); only V2 IDs are tracked.
+	if len(client.SentMessages) != 4 {
+		t.Errorf("expected 4 sent messages (2 V1 pings + 2 V2 dialogs), got %d", len(client.SentMessages))
+	}
+	if !client.SentMessages[0].ComponentsV1 || client.SentMessages[1].ComponentsV1 {
+		t.Errorf("expected first pair to be V1 ping followed by V2 dialog")
+	}
+	if !client.SentMessages[2].ComponentsV1 || client.SentMessages[3].ComponentsV1 {
+		t.Errorf("expected second pair to be V1 ping followed by V2 dialog")
 	}
 }
 
@@ -692,34 +722,33 @@ func TestChickenRunMigrationListsDroppedCompletedRequester(t *testing.T) {
 		t.Fatalf("expected CR message ID to change to second message, got %s", secondMsgID)
 	}
 
-	// Verify EditMessage was called on msg-old-1 listing PlayerA as complete in a green embed
+	// Verify EditMessage was called on msg-old-1 listing PlayerA as complete in a green container
 	var editedMsg *dc.Message
 	for _, m := range client.EditedMessages {
-		if len(m.Embeds) > 0 && strings.Contains(m.Embeds[0].Description, secondMsgID) {
+		if strings.Contains(crMessageText(m), secondMsgID) {
 			editedMsg = &m
 			break
 		}
 	}
 	if editedMsg == nil {
-		t.Fatalf("expected an edit call with embed redirecting to %s, got edits: %+v", secondMsgID, client.EditedMessages)
+		t.Fatalf("expected an edit call redirecting to %s, got edits: %+v", secondMsgID, client.EditedMessages)
 	}
-	if len(editedMsg.Embeds) != 1 {
-		t.Fatalf("expected 1 embed on moved completed message, got %d", len(editedMsg.Embeds))
+	if len(editedMsg.Components) != 1 {
+		t.Fatalf("expected 1 container on moved completed message, got %d", len(editedMsg.Components))
 	}
-	if editedMsg.Embeds[0].Color != 0x00ff00 {
-		t.Errorf("expected green embed color 0x00ff00, got %#x", editedMsg.Embeds[0].Color)
+	cont, ok := editedMsg.Components[0].(dc.Container)
+	if !ok || cont.AccentColor != 0x00ff00 {
+		t.Errorf("expected green container accent color 0x00ff00, got %+v", editedMsg.Components[0])
 	}
-	if !strings.Contains(editedMsg.Embeds[0].Description, "**PlayerA**'s chicken run request is complete!") {
-		t.Errorf("expected moved message embed to include completion notice for PlayerA, got: %s", editedMsg.Embeds[0].Description)
+	editedText := crMessageText(*editedMsg)
+	if !strings.Contains(editedText, "**PlayerA**'s chicken run request is complete!") {
+		t.Errorf("expected moved message container to include completion notice for PlayerA, got: %s", editedText)
 	}
-	if !strings.Contains(editedMsg.Embeds[0].Description, "Chicken Run request moved: [View updated message]") {
-		t.Errorf("expected moved message embed to include redirect link, got: %s", editedMsg.Embeds[0].Description)
+	if !strings.Contains(editedText, "Chicken Run request moved: [View updated message]") {
+		t.Errorf("expected moved message container to include redirect link, got: %s", editedText)
 	}
-	if !editedMsg.ClearComponents {
-		t.Errorf("expected ClearComponents: true on migrated message")
-	}
-	if editedMsg.ClearEmbeds {
-		t.Errorf("expected ClearEmbeds: false on migrated message with completion embed")
+	if !editedMsg.ClearEmbeds {
+		t.Errorf("expected ClearEmbeds: true on migrated V2 message")
 	}
 }
 
@@ -853,7 +882,8 @@ func TestChickenRunInteractionOnStaleMessageRedirects(t *testing.T) {
 			msgID := call.Args[1]
 			if msgID == "202" {
 				for _, m := range client.EditedMessages {
-					if len(m.Embeds) > 0 && (strings.Contains(m.Embeds[0].Title, "Active Chicken Run Requests") || strings.Contains(m.Embeds[0].Description, "complete")) {
+					text := crMessageText(m)
+					if strings.Contains(text, "Active Chicken Run Requests") || strings.Contains(text, "complete") {
 						editedActive = &m
 					}
 				}
@@ -914,7 +944,8 @@ func TestChickenRunInteractionOnStaleMessageRedirects(t *testing.T) {
 			msgID := call.Args[1]
 			if msgID == "202" {
 				for _, m := range client.EditedMessages {
-					if len(m.Embeds) > 0 && (strings.Contains(m.Embeds[0].Title, "Active Chicken Run Requests") || strings.Contains(m.Embeds[0].Description, "complete")) {
+					text := crMessageText(m)
+					if strings.Contains(text, "Active Chicken Run Requests") || strings.Contains(text, "complete") {
 						editedActive = &m
 					}
 				}
@@ -1053,36 +1084,41 @@ func TestChickenRunCompletedGreenBarDoesNotMigrateWithin10Minutes(t *testing.T) 
 		t.Fatalf("expected CR message ID to update from 201, got %q", secondMsgID)
 	}
 
-	if len(client.SentMessages) != 1 {
-		t.Fatalf("expected 1 new CR message sent, got %d", len(client.SentMessages))
+	if len(client.SentMessages) != 2 {
+		t.Fatalf("expected 2 sent messages (V1 ping + V2 dialog), got %d", len(client.SentMessages))
 	}
-	newMsg := client.SentMessages[0]
-	if len(newMsg.Embeds) != 1 {
-		t.Fatalf("expected 1 embed on new CR message, got %d", len(newMsg.Embeds))
+	if !client.SentMessages[0].ComponentsV1 {
+		t.Errorf("expected first sent message to be V1 ping header")
 	}
-	if strings.Contains(newMsg.Embeds[0].Description, "Player1") {
-		t.Errorf("expected Player1 NOT to migrate into new CR message after green-bar completion, got: %s", newMsg.Embeds[0].Description)
+	newMsg := client.SentMessages[1]
+	if newMsg.ComponentsV1 {
+		t.Errorf("expected second sent message to be V2 dialog")
 	}
-	if !strings.Contains(newMsg.Embeds[0].Description, "Player2") {
-		t.Errorf("expected Player2 in new CR message, got: %s", newMsg.Embeds[0].Description)
+	newText := crMessageText(newMsg)
+	if strings.Contains(newText, "Player1") {
+		t.Errorf("expected Player1 NOT to migrate into new CR message after green-bar completion, got: %s", newText)
+	}
+	if !strings.Contains(newText, "Player2") {
+		t.Errorf("expected Player2 in new CR message, got: %s", newText)
 	}
 
 	// Old message msg-1 should still show Player1's green completion bar + redirect
 	var editedOld *dc.Message
 	for _, m := range client.EditedMessages {
-		if len(m.Embeds) > 0 && strings.Contains(m.Embeds[0].Description, secondMsgID) {
+		if strings.Contains(crMessageText(m), secondMsgID) {
 			editedOld = &m
 			break
 		}
 	}
 	if editedOld == nil {
-		t.Fatalf("expected msg-1 to be edited with green completion embed + redirect, got edits: %+v", client.EditedMessages)
+		t.Fatalf("expected msg-1 to be edited with green completion container + redirect, got edits: %+v", client.EditedMessages)
 	}
-	if editedOld.Embeds[0].Color != 0x00ff00 {
-		t.Errorf("expected green embed color 0x00ff00 on msg-1, got %#x", editedOld.Embeds[0].Color)
+	cont, ok := editedOld.Components[0].(dc.Container)
+	if !ok || cont.AccentColor != 0x00ff00 {
+		t.Errorf("expected green container accent color 0x00ff00 on msg-1, got %+v", editedOld.Components[0])
 	}
-	if !strings.Contains(editedOld.Embeds[0].Description, "**Player1**'s chicken run request is complete!") {
-		t.Errorf("expected msg-1 to keep Player1 completion text, got: %s", editedOld.Embeds[0].Description)
+	if !strings.Contains(crMessageText(*editedOld), "**Player1**'s chicken run request is complete!") {
+		t.Errorf("expected msg-1 to keep Player1 completion text, got: %s", crMessageText(*editedOld))
 	}
 
 	c.mutex.Lock()
@@ -1122,8 +1158,8 @@ func TestChickenRunExpiredMessageEdit(t *testing.T) {
 		t.Fatalf("expected 1 edited message, got %d", len(client.EditedMessages))
 	}
 	edited := client.EditedMessages[0]
-	if !strings.Contains(edited.Content, "expired") || !edited.ClearComponents || !edited.ClearEmbeds {
-		t.Errorf("expected expired message edit with cleared components and embeds, got: %+v", edited)
+	if !strings.Contains(crMessageText(edited), "expired") || !edited.ClearEmbeds {
+		t.Errorf("expected expired message edit with cleared embeds, got: %+v", edited)
 	}
 
 	// 2. User 1002 clicks RanChicken again (already ran) on expired message 201 -> message is still marked expired
@@ -1132,7 +1168,7 @@ func TestChickenRunExpiredMessageEdit(t *testing.T) {
 	if len(client.EditedMessages) != 1 {
 		t.Fatalf("expected 1 edited message on repeat click of expired dialog, got %d", len(client.EditedMessages))
 	}
-	if !strings.Contains(client.EditedMessages[0].Content, "expired") || !client.EditedMessages[0].ClearComponents {
+	if !strings.Contains(crMessageText(client.EditedMessages[0]), "expired") || !client.EditedMessages[0].ClearEmbeds {
 		t.Errorf("expected expired message edit on repeat click, got: %+v", client.EditedMessages[0])
 	}
 
@@ -1147,7 +1183,7 @@ func TestChickenRunExpiredMessageEdit(t *testing.T) {
 	if len(client.EditedMessages) != 1 {
 		t.Fatalf("expected 1 edited message from RanCoop on expired dialog, got %d", len(client.EditedMessages))
 	}
-	if !strings.Contains(client.EditedMessages[0].Content, "expired") || !client.EditedMessages[0].ClearComponents || !client.EditedMessages[0].ClearEmbeds {
+	if !strings.Contains(crMessageText(client.EditedMessages[0]), "expired") || !client.EditedMessages[0].ClearEmbeds {
 		t.Errorf("expected expired message edit from RanCoop, got: %+v", client.EditedMessages[0])
 	}
 }
@@ -1397,14 +1433,15 @@ func TestBuildCRMessageNormalizesPUAEmoji(t *testing.T) {
 		},
 	}
 
+	pingMsg := buildCRPingHeaderMessage(c, "")
 	msg, _ := buildCRMessage(c, "")
-	if !strings.Contains(msg.Content, "**👽**") {
-		t.Errorf("expected normalized emoji in header, got: %s", msg.Content)
+	if !strings.Contains(pingMsg.Content, "**👽**") {
+		t.Errorf("expected normalized emoji in header, got: %s", pingMsg.Content)
 	}
-	if len(msg.Embeds) != 1 || !strings.Contains(msg.Embeds[0].Description, "**👽 (0/1)**") {
-		t.Errorf("expected normalized emoji in embed description, got: %+v", msg.Embeds)
+	if !strings.Contains(crMessageText(msg), "**👽 (0/1)**") {
+		t.Errorf("expected normalized emoji in container text, got: %s", crMessageText(msg))
 	}
-	if strings.Contains(msg.Content, "\ue10c") || strings.Contains(msg.Embeds[0].Description, "\ue10c") {
+	if strings.Contains(pingMsg.Content, "\ue10c") || strings.Contains(crMessageText(msg), "\ue10c") {
 		t.Errorf("did not expect raw PUA rune in CR message")
 	}
 
@@ -1414,8 +1451,8 @@ func TestBuildCRMessageNormalizesPUAEmoji(t *testing.T) {
 
 	c.Boosters[otherID].RanChickensOn = []string{reqID}
 	doneMsg, _ := buildCRMessage(c, "")
-	if len(doneMsg.Embeds) != 1 || !strings.Contains(doneMsg.Embeds[0].Description, "**👽**") {
-		t.Errorf("expected normalized emoji in collapsed completion embed, got: %+v", doneMsg.Embeds)
+	if !strings.Contains(crMessageText(doneMsg), "**👽**") {
+		t.Errorf("expected normalized emoji in collapsed completion container, got: %s", crMessageText(doneMsg))
 	}
 }
 
@@ -1461,10 +1498,17 @@ func TestChickenRunV1PerPlayerMentionHighlights(t *testing.T) {
 		},
 	}
 
-	// 1. Initial V1 message includes Waiting mentions in Content for Fastrun/Leaderboard
+	// 1. V2 message includes Waiting mentions inside the container (no separate Content Waiting line)
+	pingMsg := buildCRPingHeaderMessage(c, "<@&999>")
+	if strings.Contains(pingMsg.Content, "Waiting:") {
+		t.Fatalf("expected V1 ping header NOT to duplicate Waiting line, got:\n%s", pingMsg.Content)
+	}
 	msg, allowed := buildCRMessage(c, "<@&999>")
-	if !strings.Contains(msg.Content, "\n-# Waiting: <@1002> <@1003>\n") {
-		t.Fatalf("expected Content to list waiting mentions <@1002> and <@1003>, got:\n%s", msg.Content)
+	if msg.ComponentsV1 {
+		t.Fatalf("expected V2 tracking message (ComponentsV1=false)")
+	}
+	if !strings.Contains(crMessageText(msg), "Waiting: <@1002> Player2Alt <@1003>") {
+		t.Fatalf("expected container to list waiting mentions <@1002> Player2Alt <@1003>, got:\n%s", crMessageText(msg))
 	}
 	if !slices.Equal(allowed, []string{"1002", "1003"}) {
 		t.Fatalf("expected allowedMentions [1002 1003], got %v", allowed)
@@ -1478,9 +1522,6 @@ func TestChickenRunV1PerPlayerMentionHighlights(t *testing.T) {
 		t.Fatalf("expected 1 edited message, got %d", len(client.EditedMessages))
 	}
 	editAfterMain := client.EditedMessages[0]
-	if !strings.Contains(editAfterMain.Content, "-# Waiting: <@1002> <@1003>") {
-		t.Errorf("expected <@1002> to remain in Content while alt1002 still needs to run, got:\n%s", editAfterMain.Content)
-	}
 	if editAfterMain.AllowedMentions == nil || !slices.Equal(editAfterMain.AllowedMentions.Users, []string{"1002", "1003"}) {
 		t.Errorf("expected AllowedMentions.Users [1002 1003], got %+v", editAfterMain.AllowedMentions)
 	}
@@ -1488,7 +1529,7 @@ func TestChickenRunV1PerPlayerMentionHighlights(t *testing.T) {
 		t.Errorf("expected role mentions and parse removed on edit, got %+v", editAfterMain.AllowedMentions)
 	}
 
-	// 3. Player 1002 now marks alt1002 -> <@1002> is removed from Content and AllowedMentions, <@1003> remains highlighted
+	// 3. Player 1002 now marks alt1002 -> <@1002> is removed from AllowedMentions, <@1003> remains highlighted
 	client.EditedMessages = nil
 	evSecond := dctest.ComponentButtonEventFull("100", "101", "201", "1002", "rc_#RanChicken#1001#"+c.ContractHash)
 	buttonReactionRanChicken(client, evSecond, c, "1002", "1001", "")
@@ -1497,29 +1538,26 @@ func TestChickenRunV1PerPlayerMentionHighlights(t *testing.T) {
 		t.Fatalf("expected 1 edited message after alt run, got %d", len(client.EditedMessages))
 	}
 	editAfterAlt := client.EditedMessages[0]
-	if strings.Contains(editAfterAlt.Content, "<@1002>") {
-		t.Errorf("expected <@1002> to be removed from Content once all accounts ran, got:\n%s", editAfterAlt.Content)
-	}
-	if !strings.Contains(editAfterAlt.Content, "-# Waiting: <@1003>") {
-		t.Errorf("expected <@1003> to remain in Content, got:\n%s", editAfterAlt.Content)
+	if !strings.Contains(crMessageText(editAfterAlt), "Waiting: <@1003>") {
+		t.Errorf("expected <@1003> to remain in Waiting line, got:\n%s", crMessageText(editAfterAlt))
 	}
 	if editAfterAlt.AllowedMentions == nil || !slices.Equal(editAfterAlt.AllowedMentions.Users, []string{"1003"}) {
 		t.Errorf("expected AllowedMentions.Users [1003], got %+v", editAfterAlt.AllowedMentions)
 	}
 
-	// 4. Chill / ACO playstyles must NOT list missing players in Content
+	// 4. Chill / ACO playstyles must NOT list missing players
 	c.PlayStyle = ContractPlaystyleChill
 	chillMsg, _ := buildCRMessage(c, "<@&999>")
-	if strings.Contains(chillMsg.Content, "Waiting:") {
-		t.Errorf("expected Chill playstyle Content NOT to include Waiting mentions, got:\n%s", chillMsg.Content)
+	if strings.Contains(crMessageText(chillMsg), "Waiting:") {
+		t.Errorf("expected Chill playstyle NOT to include Waiting mentions, got:\n%s", crMessageText(chillMsg))
 	}
 	c.PlayStyle = ContractPlaystyleACOCooperative
 	acoMsg, _ := buildCRMessage(c, "<@&999>")
-	if strings.Contains(acoMsg.Content, "Waiting:") {
-		t.Errorf("expected ACO playstyle Content NOT to include Waiting mentions, got:\n%s", acoMsg.Content)
+	if strings.Contains(crMessageText(acoMsg), "Waiting:") {
+		t.Errorf("expected ACO playstyle NOT to include Waiting mentions, got:\n%s", crMessageText(acoMsg))
 	}
 
-	// 5. >= 11 remaining players in Leaderboard/Fastrun omits Waiting line from Content
+	// 5. >= 11 remaining players in Leaderboard/Fastrun omits Waiting line
 	c.PlayStyle = ContractPlaystyleLeaderboard
 	for idx := 4; idx <= 14; idx++ {
 		uid := fmt.Sprintf("10%02d", idx)
@@ -1535,7 +1573,7 @@ func TestChickenRunV1PerPlayerMentionHighlights(t *testing.T) {
 	if len(largeAllowed) < 11 {
 		t.Fatalf("expected >= 11 allowed mentions in large coop test, got %d", len(largeAllowed))
 	}
-	if strings.Contains(largeMsg.Content, "Waiting:") {
-		t.Errorf("expected >= 11 remaining runners to omit Waiting line from Content, got:\n%s", largeMsg.Content)
+	if strings.Contains(crMessageText(largeMsg), "Waiting:") {
+		t.Errorf("expected >= 11 remaining runners to omit Waiting line, got:\n%s", crMessageText(largeMsg))
 	}
 }
