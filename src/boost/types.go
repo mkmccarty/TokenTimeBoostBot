@@ -27,7 +27,7 @@ const errorNotContractCreator = "restricted to contract creator"
 //const errorContractNotWaiting = "contract not in waiting state"
 
 const defaultFamerTokens = 6
-const signupThreadBackstopDuration = 7 * 24 * time.Hour
+const signupThreadBackstopDuration = 21 * 24 * time.Hour
 const predictedPastContractMaxDuration = 21 * 24 * time.Hour
 
 var boostIconName = "🚀"     // For Reaction tests
