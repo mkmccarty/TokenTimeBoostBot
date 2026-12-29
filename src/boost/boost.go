@@ -3086,7 +3086,7 @@ func ArchiveContracts(client dc.Client) {
 		}
 
 		// For signup contracts, archive at contract expiration when available.
-		// If contract metadata is unavailable, fall back to a 1-week thread-age backstop.
+		// If contract metadata is unavailable, fall back to a 3-week thread-age backstop.
 		if contract.State == ContractStateSignup {
 			eiContract, found := ei.EggIncContractsAll[contract.ContractID]
 			if found && !eiContract.ValidUntil.IsZero() {
@@ -3099,7 +3099,7 @@ func ArchiveContracts(client dc.Client) {
 			} else {
 				if threadCreatedAt, ok := getContractThreadCreatedAtFromLastMessageID(client, contract); ok {
 					if currentTime.After(threadCreatedAt.Add(signupThreadBackstopDuration)) {
-						log.Println("Archiving signup contract (1-week backstop): ", contract.ContractID, " / ", contract.CoopID)
+						log.Println("Archiving signup contract (3-week backstop):", contract.ContractID, " / ", contract.CoopID)
 						changeContractState(contract, ContractStateArchive)
 						finishHash = append(finishHash, contract.ContractHash)
 						continue
