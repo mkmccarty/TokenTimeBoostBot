@@ -672,7 +672,7 @@ func CreateContract(client dc.Client, contractID string, coopID string, playStyl
 	contract.PlayStyle = playStyle
 	if BoostOrder == -1 {
 		contract.BoostOrder = ContractOrderSignup
-		if playStyle == ContractPlaystyleLeaderboard {
+		if playStyle == ContractPlaystyleLeaderboard || playStyle == ContractPlaystyleFastrun {
 			contract.BoostOrder = ContractOrderIHRFuzzy
 		}
 	} else {
@@ -1168,6 +1168,11 @@ func HandleContractSettingsReactions(client dc.Client, e *dc.ComponentEvent) {
 		contract.Style &= ^ContractFlagAwayWatch
 		contract.Style |= ContractFlagFastrun
 		stopAwayWatch(contract.ContractHash)
+		redrawSignup = true
+		redrawSettings = true
+	}
+	if contract.PlayStyle == ContractPlaystyleFastrun && originalPlayStyle != ContractPlaystyleFastrun {
+		contract.BoostOrder = ContractOrderIHRFuzzy
 		redrawSignup = true
 		redrawSettings = true
 	}
