@@ -536,31 +536,31 @@ func GetContractEstimateString(contractID string, includeLeggySet bool, showGG b
 		runStr, c.ChickenRuns, c.ChickenRunCooldownMinutes,
 		bottools.FmtDuration(time.Duration(c.LengthInSeconds)*time.Second))
 	if c.ModifierSR != 1.0 && c.ModifierSR > 0.0 {
-		str += fmt.Sprintf(" - 🛻 %1.3gx", c.ModifierSR)
+		str += fmt.Sprintf(" - %s %1.3gx", contractModifierEmoji("mod_sr", c.ModifierSR, false, "🛻"), c.ModifierSR)
 	}
 	if c.ModifierELR != 1.0 && c.ModifierELR > 0.0 {
-		str += fmt.Sprintf(" - 🥚 %1.3gx", c.ModifierELR)
+		str += fmt.Sprintf(" - %s %1.3gx", contractModifierEmoji("mod_elr", c.ModifierELR, false, "🥚"), c.ModifierELR)
 	}
 	if c.ModifierHabCap != 1.0 && c.ModifierHabCap > 0.0 {
-		str += fmt.Sprintf(" - 🏠 %1.3gx", c.ModifierHabCap)
+		str += fmt.Sprintf(" - %s %1.3gx", contractModifierEmoji("mod_hab_cap", c.ModifierHabCap, false, "🏠"), c.ModifierHabCap)
 	}
 	if c.ModifierEarnings != 1.0 && c.ModifierEarnings > 0.0 {
-		str += fmt.Sprintf(" - 💰 %1.3gx", c.ModifierEarnings)
+		str += fmt.Sprintf(" - %s %1.3gx", contractModifierEmoji("mod_earnings", c.ModifierEarnings, false, "💰"), c.ModifierEarnings)
 	}
 	if c.ModifierIHR != 1.0 && c.ModifierIHR > 0.0 {
-		str += fmt.Sprintf(" - 🐣 %1.3gx", c.ModifierIHR)
+		str += fmt.Sprintf(" - %s %1.3gx", contractModifierEmoji("mod_ihr", c.ModifierIHR, false, "🐣"), c.ModifierIHR)
 	}
 	if c.ModifierAwayEarnings != 1.0 && c.ModifierAwayEarnings > 0.0 {
-		str += fmt.Sprintf(" - 🏝️💰 %1.3gx", c.ModifierAwayEarnings)
+		str += fmt.Sprintf(" - %s %1.3gx", contractModifierEmoji("mod_away_earnings", c.ModifierAwayEarnings, false, "🏝️💰"), c.ModifierAwayEarnings)
 	}
 	if c.ModifierVehicleCost != 1.0 && c.ModifierVehicleCost > 0.0 {
-		str += fmt.Sprintf(" - 🚗💲 %1.3gx", c.ModifierVehicleCost)
+		str += fmt.Sprintf(" - %s %1.3gx", contractModifierEmoji("mod_vehicle_cost", c.ModifierVehicleCost, true, "🚗💲"), c.ModifierVehicleCost)
 	}
 	if c.ModifierResearchCost != 1.0 && c.ModifierResearchCost > 0.0 {
-		str += fmt.Sprintf(" - 📚💲 %1.3gx", c.ModifierResearchCost)
+		str += fmt.Sprintf(" - %s %1.3gx", contractModifierEmoji("mod_research_cost", c.ModifierResearchCost, true, "📚💲"), c.ModifierResearchCost)
 	}
 	if c.ModifierHabCost != 1.0 && c.ModifierHabCost > 0.0 {
-		str += fmt.Sprintf(" - 🏠💲 %1.3gx", c.ModifierHabCost)
+		str += fmt.Sprintf(" - %s %1.3gx", contractModifierEmoji("mod_hab_cost", c.ModifierHabCost, true, "🏠💲"), c.ModifierHabCost)
 	}
 	str += "\n"
 	estStr := c.EstimatedDuration.Round(time.Minute).String()
@@ -751,6 +751,21 @@ func GetContractEstimateString(contractID string, includeLeggySet bool, showGG b
 	}
 
 	return noteStr + str
+}
+
+func contractModifierEmoji(baseName string, value float64, lowerIsEasier bool, fallback string) string {
+	isEasier := value > 1.0
+	if lowerIsEasier {
+		isEasier = value < 1.0
+	}
+	suffix := "_amber"
+	if isEasier {
+		suffix = "_green"
+	}
+	if emoji, ok := ei.GetBotEmojiMarkdownIfExists(baseName + suffix); ok {
+		return emoji
+	}
+	return fallback
 }
 
 // getContractPredLine returns a single prediction line for an unavailable contract,
