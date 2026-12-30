@@ -625,3 +625,138 @@ func TestVirtueSiloWatchQuietWindowNotifiesOncePerOccurrence(t *testing.T) {
 		t.Fatalf("expected no additional DM when syncing within same quiet window, got %d", len(client.SentMessages))
 	}
 }
+
+func TestVirtueSiloAlertFormatAndSyncButton(t *testing.T) {
+	origWatchesFile := virtueSiloWatchesFile
+	virtueSiloWatchesFile = filepath.Join(t.TempDir(), "virtue_silo_watches.json")
+	origFetch := fetchVirtueBackup
+	origResearches := ei.EggIncResearchesMap
+	ei.EggIncResearchesMap = map[string]ei.EggResearches{
+		"silo_capacity": {
+			ID:             "silo_capacity",
+			EffectType:     "additive",
+			LevelsCompound: "additive",
+			PerLevel:       6,
+		},
+	}
+
+	t.Cleanup(func() {
+		virtueSiloMu.Lock()
+		for k, tm := range virtueSiloTimers {
+			tm.Stop()
+			delete(virtueSiloTimers, k)
+		}
+		virtueSiloClient = nil
+		virtueSiloMu.Unlock()
+		virtueSiloWatchesFile = origWatchesFile
+		fetchVirtueBackup = origFetch
+		ei.EggIncResearchesMap = origResearches
+	})
+
+	userID := "100000000000000207"
+	otherUserID := "100000000000000208"
+	farmerstate.SetMiscSettingString(userID, "encrypted_ei_id", "EI1234567890123456")
+	t.Cleanup(func() {
+		farmerstate.SetMiscSettingString(userID, "encrypted_ei_id", "")
+	})
+
+	u32 := func(v uint32) *uint32 { return &v }
+	f64 := func(v float64) *float64 { return &v }
+	sptr := func(v string) *string { return &v }
+	egg := ei.Egg_CURIOSITY
+
+	now := time.Now()
+	lastStepTime := now.Add(-5*time.Hour - 50*time.Minute).Unix()
+	fetchVirtueBackup = func(encryptedID, userID string, force bool) (*ei.Backup, bool) {
+		return &ei.Backup{
+			UserName: sptr("VirtueSyncFarmer"),
+			Game: &ei.Backup_Game{
+				EpicResearch: []*ei.Backup_ResearchItem{
+					{Id: sptr("silo_capacity"), Level: u32(20)}, // 6h total
+				},
+			},
+			Farms: []*ei.Backup_Simulation{
+				{
+					EggType:      &egg,
+					SilosOwned:   u32(2),
+					LastStepTime: f64(float64(lastStepTime)),
+				},
+			},
+		}, false
+	}
+
+	client := dctest.New()
+	virtueSiloMu.Lock()
+	virtueSiloClient = client
+	virtueSiloMu.Unlock()
+
+	upsertVirtueSiloWatch(virtueSiloWatch{
+		UserID:        userID,
+		NotifyUserID:  userID,
+		ChannelID:     "chan-sync-virtue",
+		OffsetSeconds: 1800,
+		NextCheckAt:   now.Add(-time.Minute).Unix(),
+	})
+
+	checkVirtueSiloWatch(userID)
+	if len(client.SentMessages) != 1 {
+		t.Fatalf("expected 1 DM sent, got %d", len(client.SentMessages))
+	}
+	msg := client.SentMessages[0]
+	if strings.Contains(msg.Content, "will run out") {
+		t.Errorf("expected neutral grammar without 'will run out', got: %s", msg.Content)
+	}
+	if !strings.Contains(msg.Content, "**Silos empty:** <t:") {
+		t.Errorf("expected Silos empty timestamp, got: %s", msg.Content)
+	}
+	if !strings.Contains(msg.Content, fmt.Sprintf("**Last sync:** <t:%d:R> (<t:%d:t>)", lastStepTime, lastStepTime)) {
+		t.Errorf("expected Last sync timestamp %d, got: %s", lastStepTime, msg.Content)
+	}
+	if len(msg.Components) != 1 {
+		t.Fatalf("expected 1 action row on alert, got %d", len(msg.Components))
+	}
+	row := msg.Components[0].(dc.ActionRow)
+	if len(row.Components) != 2 {
+		t.Fatalf("expected Sync and Dismiss buttons, got %d", len(row.Components))
+	}
+	syncBtn := row.Components[0].(dc.Button)
+	dismissBtn := row.Components[1].(dc.Button)
+	wantSyncID := fmt.Sprintf("watch-vsilos-sync#%s", userID)
+	if syncBtn.Label != "Sync" || syncBtn.CustomID != wantSyncID {
+		t.Errorf("unexpected sync button: %+v", syncBtn)
+	}
+	if dismissBtn.Label != "Dismiss" || dismissBtn.CustomID != "watch-dismiss" {
+		t.Errorf("unexpected dismiss button: %+v", dismissBtn)
+	}
+
+	// Unauthorized user cannot sync another player's alert.
+	otherEv := dctest.ComponentButtonEventWithUser(wantSyncID, otherUserID)
+	HandleVirtueSilosSync(client, otherEv)
+	if otherEv.LastResponse == nil || !otherEv.LastResponse.Ephemeral {
+		t.Fatalf("expected ephemeral refusal for unauthorized user")
+	}
+
+	// Sync before player opens the game shows no newer sync yet.
+	staleEv := dctest.ComponentButtonEventWithUser(wantSyncID, userID)
+	HandleVirtueSilosSync(client, staleEv)
+	if staleEv.LastResponse == nil || !strings.Contains(staleEv.LastResponse.Content, "no newer farm sync yet") {
+		t.Fatalf("expected stale sync feedback, got: %+v", staleEv.LastResponse)
+	}
+
+	// Player syncs in game; clicking Sync updates alert and extends NextCheckAt.
+	freshStepTime := now.Unix()
+	lastStepTime = freshStepTime
+	freshEv := dctest.ComponentButtonEventWithUser(wantSyncID, userID)
+	HandleVirtueSilosSync(client, freshEv)
+	if freshEv.LastResponse == nil || !strings.Contains(freshEv.LastResponse.Content, "✅ Synced!") {
+		t.Fatalf("expected synced confirmation, got: %+v", freshEv.LastResponse)
+	}
+	if !strings.Contains(freshEv.LastResponse.Content, fmt.Sprintf("**Last sync:** <t:%d:R> (<t:%d:t>)", freshStepTime, freshStepTime)) {
+		t.Errorf("expected updated Last sync timestamp %d, got: %s", freshStepTime, freshEv.LastResponse.Content)
+	}
+	saved := getVirtueSiloWatchForUser(userID)
+	wantNextCheck := freshStepTime + 6*3600 - 1800
+	if saved == nil || saved.NextCheckAt != wantNextCheck {
+		t.Errorf("expected NextCheckAt=%d, got %+v", wantNextCheck, saved)
+	}
+}

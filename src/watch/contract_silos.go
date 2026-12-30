@@ -387,6 +387,32 @@ func UpdateContractSiloWatchesFromCoopStatus(contractID, coopID string, coopStat
 	}
 }
 
+func formatContractSiloAlert(contractID, coopID, accountLabel string, siloExpiry, lastSync time.Time) string {
+	return fmt.Sprintf("%s Contract **%s/%s** silo alert%s\n**Silos empty:** <t:%d:R> (<t:%d:t>)\n**Last sync:** <t:%d:R> (<t:%d:t>)\nPlease check in and sync your farm!",
+		ei.GetBotEmojiMarkdown("silo"), contractID, coopID, accountLabel,
+		siloExpiry.Unix(), siloExpiry.Unix(),
+		lastSync.Unix(), lastSync.Unix())
+}
+
+func contractSiloAlertComponents(userID, contractID, coopID string) []dc.LayoutComponent {
+	return []dc.LayoutComponent{
+		dc.ActionRow{
+			Components: []dc.InteractiveComponent{
+				dc.Button{
+					Label:    "Sync",
+					Style:    dc.ButtonPrimary,
+					CustomID: fmt.Sprintf("watch-csilos-sync#%s#%s#%s", userID, contractID, coopID),
+				},
+				dc.Button{
+					Label:    "Dismiss",
+					Style:    dc.ButtonDanger,
+					CustomID: "watch-dismiss",
+				},
+			},
+		},
+	}
+}
+
 func checkContractSiloWatch(key string) {
 	contractSiloMu.Lock()
 	client := contractSiloClient
@@ -461,10 +487,9 @@ func checkContractSiloWatch(key string) {
 		rec.LastNotifiedSyncTime = lastSyncUnix
 		rec.LastNotifiedNotifyAt = notifyAtUnix
 		accountLabel := siloWatchAccountLabel(rec.UserID, rec.NotifyUserID, contrib.GetUserName(), rec.EggIncName)
-		msgContent := fmt.Sprintf("%s Your contract **%s/%s** silos%s will run out <t:%d:R> (<t:%d:t>). Please check in and sync your farm!",
-			ei.GetBotEmojiMarkdown("silo"), rec.ContractID, rec.CoopID, accountLabel, siloExpiry.Unix(), siloExpiry.Unix())
+		msgContent := formatContractSiloAlert(rec.ContractID, rec.CoopID, accountLabel, siloExpiry, lastSync)
 
-		if err := sendWatchNotificationDM(client, rec.NotifyUserID, rec.ChannelID, msgContent); err != nil {
+		if err := sendWatchNotificationDMWithComponents(client, rec.NotifyUserID, rec.ChannelID, msgContent, contractSiloAlertComponents(rec.UserID, rec.ContractID, rec.CoopID)); err != nil {
 			log.Printf("contract silo watch notify error (%s/%s): %v", rec.ContractID, rec.CoopID, err)
 		}
 	}
@@ -951,5 +976,145 @@ func HandleContractSilosCancel(e *dc.ComponentEvent) {
 	})
 	_ = e.Update(dc.Message{
 		Components: kept,
+	})
+}
+
+// HandleContractSilosSync handles the Sync button on a contract silo watch alert.
+func HandleContractSilosSync(client dc.Client, e *dc.ComponentEvent) {
+	parts := strings.Split(e.CustomID(), "#")
+	if len(parts) < 4 || parts[1] == "" || parts[2] == "" || parts[3] == "" {
+		return
+	}
+	targetUserID := parts[1]
+	contractID := parts[2]
+	coopID := parts[3]
+
+	key := contractSiloKey(targetUserID, contractID, coopID)
+	var rec *contractSiloWatch
+	contractSiloMu.Lock()
+	for _, item := range loadContractSiloWatchesLocked() {
+		if contractSiloKey(item.UserID, item.ContractID, item.CoopID) == key {
+			c := item
+			rec = &c
+			break
+		}
+	}
+	contractSiloMu.Unlock()
+
+	if rec != nil {
+		if e.UserID() != rec.NotifyUserID && e.UserID() != rec.UserID {
+			_ = e.Respond(dc.Message{
+				Ephemeral: true,
+				Content:   "Only the watched player can sync this alert.",
+			})
+			return
+		}
+	} else if e.UserID() != targetUserID {
+		_ = e.Respond(dc.Message{
+			Ephemeral: true,
+			Content:   "Only the watched player can sync this alert.",
+		})
+		return
+	}
+
+	if client != nil {
+		contractSiloMu.Lock()
+		contractSiloClient = client
+		contractSiloMu.Unlock()
+	}
+
+	_ = e.DeferUpdate()
+
+	eiID := farmerstate.GetMiscSettingString(targetUserID, "encrypted_ei_id")
+	coopStatus, nowTime, _, err := fetchContractCoopStatusUncached(contractID, coopID, eiID)
+	if err != nil || coopStatus == nil {
+		_ = e.EditResponse(dc.Message{
+			Content:      fmt.Sprintf("%s Unable to fetch coop status for **%s/%s** right now. Please try again shortly.", ei.GetBotEmojiMarkdown("silo"), contractID, coopID),
+			ComponentsV1: true,
+			Components:   contractSiloAlertComponents(targetUserID, contractID, coopID),
+		})
+		return
+	}
+
+	if coopStatus.GetResponseStatus() != ei.ContractCoopStatusResponse_NO_ERROR {
+		switch coopStatus.GetResponseStatus() {
+		case ei.ContractCoopStatusResponse_COOP_NOT_FOUND, ei.ContractCoopStatusResponse_CONTRACT_NOT_FOUND:
+			removeContractSiloWatchesForCoop(contractID, coopID)
+			_ = e.EditResponse(dc.Message{
+				Content:      fmt.Sprintf("%s Coop **%s/%s** was not found; silo watch has been cleared.", ei.GetBotEmojiMarkdown("silo"), contractID, coopID),
+				ComponentsV1: true,
+				Components:   watchDismissComponents(),
+			})
+		default:
+			_ = e.EditResponse(dc.Message{
+				Content:      fmt.Sprintf("%s Unable to fetch coop status for **%s/%s** right now. Please try again shortly.", ei.GetBotEmojiMarkdown("silo"), contractID, coopID),
+				ComponentsV1: true,
+				Components:   contractSiloAlertComponents(targetUserID, contractID, coopID),
+			})
+		}
+		return
+	}
+
+	if isCoopCompleted(coopStatus) {
+		removeContractSiloWatchesForCoop(contractID, coopID)
+		_ = e.EditResponse(dc.Message{
+			Content:      fmt.Sprintf("%s Contract **%s/%s** is completed; silo watch has been cleared.", ei.GetBotEmojiMarkdown("silo"), contractID, coopID),
+			ComponentsV1: true,
+			Components:   watchDismissComponents(),
+		})
+		return
+	}
+
+	if nowTime.IsZero() {
+		nowTime = time.Now()
+	}
+
+	savedIGN := ""
+	notifyUserID := targetUserID
+	if rec != nil {
+		savedIGN = rec.EggIncName
+		notifyUserID = rec.NotifyUserID
+	}
+	contrib := findContributorForUser(coopStatus, targetUserID, savedIGN)
+	if contrib == nil || contrib.GetFarmInfo() == nil {
+		_ = e.EditResponse(dc.Message{
+			Content:      fmt.Sprintf("%s Unable to find your farm info in **%s/%s** right now. Please try again shortly.", ei.GetBotEmojiMarkdown("silo"), contractID, coopID),
+			ComponentsV1: true,
+			Components:   contractSiloAlertComponents(targetUserID, contractID, coopID),
+		})
+		return
+	}
+
+	lastSync, siloExpiry, siloDuration, _ := calculateContributorSiloTimes(contrib.GetFarmInfo(), nowTime)
+	if siloDuration <= 0 {
+		_ = e.EditResponse(dc.Message{
+			Content:      fmt.Sprintf("%s Unable to determine silo duration for **%s/%s** right now. Please try again shortly.", ei.GetBotEmojiMarkdown("silo"), contractID, coopID),
+			ComponentsV1: true,
+			Components:   contractSiloAlertComponents(targetUserID, contractID, coopID),
+		})
+		return
+	}
+
+	accountLabel := siloWatchAccountLabel(targetUserID, notifyUserID, contrib.GetUserName(), savedIGN)
+	msgContent := formatContractSiloAlert(contractID, coopID, accountLabel, siloExpiry, lastSync)
+
+	now := time.Now()
+	if rec != nil {
+		notifyAt, _, _ := calculateVirtueSiloNotifyAt(siloExpiry, rec.OffsetSeconds, rec.QuietHoursSet, rec.QuietStartTOD, rec.QuietEndTOD)
+		if now.Before(notifyAt) {
+			rec.NextCheckAt = notifyAt.Unix()
+			scheduleContractSiloTimer(*rec)
+			msgContent += fmt.Sprintf("\n\n✅ Synced! Watch updated to notify <t:%d:R> (<t:%d:t>).", notifyAt.Unix(), notifyAt.Unix())
+		} else {
+			msgContent += "\n\n🔄 Checked just now — no newer farm sync yet."
+		}
+	} else {
+		msgContent += "\n\n🔄 Checked just now."
+	}
+
+	_ = e.EditResponse(dc.Message{
+		Content:      msgContent,
+		ComponentsV1: true,
+		Components:   contractSiloAlertComponents(targetUserID, contractID, coopID),
 	})
 }

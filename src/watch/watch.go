@@ -1385,7 +1385,10 @@ func watchDismissComponents() []dc.LayoutComponent {
 }
 
 func sendWatchNotificationDM(client dc.Client, notifyUserID, fallbackChannelID, msgContent string) error {
-	components := watchDismissComponents()
+	return sendWatchNotificationDMWithComponents(client, notifyUserID, fallbackChannelID, msgContent, watchDismissComponents())
+}
+
+func sendWatchNotificationDMWithComponents(client dc.Client, notifyUserID, fallbackChannelID, msgContent string, components []dc.LayoutComponent) error {
 	if ch, err := client.CreateUserChannel(notifyUserID); err == nil && ch != nil {
 		if _, err := client.SendMessage(ch.ID, dc.Message{
 			Content:      msgContent,

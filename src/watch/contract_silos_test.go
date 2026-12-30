@@ -1,6 +1,7 @@
 package watch
 
 import (
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -409,5 +410,112 @@ func TestContractSiloWatchQuietWindowNotifiesOncePerOccurrence(t *testing.T) {
 	checkContractSiloWatch(key)
 	if len(client.SentMessages) != 1 {
 		t.Fatalf("expected still 1 DM total for same quiet window, got %d", len(client.SentMessages))
+	}
+}
+
+func TestContractSiloAlertFormatAndSyncButton(t *testing.T) {
+	setupContractSilosTestEnv(t)
+
+	userID := "100000000000000209"
+	otherUserID := "100000000000000210"
+	u32 := func(v uint32) *uint32 { return &v }
+	f64 := func(v float64) *float64 { return &v }
+	sptr := func(v string) *string { return &v }
+
+	now := time.Now()
+	offlineSec := float64(5*3600 + 50*60) // synced 5h50m ago -> expires in 10m
+	fetchContractCoopStatusUncached = func(contractID, coopID, eeidOverride string) (*ei.ContractCoopStatusResponse, time.Time, string, error) {
+		return makeTestCoopStatus([]*ei.ContractCoopStatusResponse_ContributionInfo{
+			{
+				UserName: sptr("ContractSyncFarmer"),
+				FarmInfo: &ei.PlayerFarmInfo{
+					PermitLevel: u32(ei.StandardPermitLevel),
+					SilosOwned:  u32(2),
+					EpicResearch: []*ei.Backup_ResearchItem{
+						{Id: sptr("silo_capacity"), Level: u32(20)}, // 6h total
+					},
+					Timestamp: f64(-offlineSec),
+				},
+			},
+		}, 24*3600, false), now, "", nil
+	}
+
+	client := dctest.New()
+	contractSiloMu.Lock()
+	contractSiloClient = client
+	contractSiloMu.Unlock()
+	t.Cleanup(func() {
+		contractSiloMu.Lock()
+		contractSiloClient = nil
+		contractSiloMu.Unlock()
+	})
+
+	rec := contractSiloWatch{
+		UserID:        userID,
+		NotifyUserID:  userID,
+		ChannelID:     "chan-sync-contract",
+		ContractID:    "contract-sync",
+		CoopID:        "coop-sync",
+		EggIncName:    "ContractSyncFarmer",
+		OffsetSeconds: 1800,
+		NextCheckAt:   now.Add(-time.Minute).Unix(),
+	}
+	upsertContractSiloWatch(rec)
+	key := contractSiloKey(userID, rec.ContractID, rec.CoopID)
+
+	checkContractSiloWatch(key)
+	if len(client.SentMessages) != 1 {
+		t.Fatalf("expected 1 DM sent, got %d", len(client.SentMessages))
+	}
+	msg := client.SentMessages[0]
+	if strings.Contains(msg.Content, "will run out") {
+		t.Errorf("expected neutral grammar without 'will run out', got: %s", msg.Content)
+	}
+	if !strings.Contains(msg.Content, "**Silos empty:** <t:") {
+		t.Errorf("expected Silos empty timestamp, got: %s", msg.Content)
+	}
+	expectedLastSync := now.Add(-time.Duration(offlineSec) * time.Second).Unix()
+	if !strings.Contains(msg.Content, fmt.Sprintf("**Last sync:** <t:%d:R> (<t:%d:t>)", expectedLastSync, expectedLastSync)) {
+		t.Errorf("expected Last sync timestamp %d, got: %s", expectedLastSync, msg.Content)
+	}
+
+	row := msg.Components[0].(dc.ActionRow)
+	if len(row.Components) != 2 {
+		t.Fatalf("expected Sync and Dismiss buttons, got %d", len(row.Components))
+	}
+	syncBtn := row.Components[0].(dc.Button)
+	wantSyncID := "watch-csilos-sync#" + userID + "#contract-sync#coop-sync"
+	if syncBtn.Label != "Sync" || syncBtn.CustomID != wantSyncID {
+		t.Errorf("unexpected sync button: %+v", syncBtn)
+	}
+
+	// Unauthorized user cannot sync another player's alert.
+	otherEv := dctest.ComponentButtonEventWithUser(wantSyncID, otherUserID)
+	HandleContractSilosSync(client, otherEv)
+	if otherEv.LastResponse == nil || !otherEv.LastResponse.Ephemeral {
+		t.Fatalf("expected ephemeral refusal for unauthorized user")
+	}
+
+	// Sync before player checks in shows no newer sync yet.
+	staleEv := dctest.ComponentButtonEventWithUser(wantSyncID, userID)
+	HandleContractSilosSync(client, staleEv)
+	if staleEv.LastResponse == nil || !strings.Contains(staleEv.LastResponse.Content, "no newer farm sync yet") {
+		t.Fatalf("expected stale sync feedback, got: %+v", staleEv.LastResponse)
+	}
+
+	// Player checks in; clicking Sync updates alert and extends NextCheckAt.
+	offlineSec = 0
+	freshEv := dctest.ComponentButtonEventWithUser(wantSyncID, userID)
+	HandleContractSilosSync(client, freshEv)
+	if freshEv.LastResponse == nil || !strings.Contains(freshEv.LastResponse.Content, "✅ Synced!") {
+		t.Fatalf("expected synced confirmation, got: %+v", freshEv.LastResponse)
+	}
+	if !strings.Contains(freshEv.LastResponse.Content, fmt.Sprintf("**Last sync:** <t:%d:R> (<t:%d:t>)", now.Unix(), now.Unix())) {
+		t.Errorf("expected updated Last sync timestamp %d, got: %s", now.Unix(), freshEv.LastResponse.Content)
+	}
+	saved := getContractSiloWatchesForUser(userID)
+	wantNextCheck := now.Add(6*time.Hour - 30*time.Minute).Unix()
+	if len(saved) != 1 || saved[0].NextCheckAt != wantNextCheck {
+		t.Errorf("expected NextCheckAt=%d, got %+v", wantNextCheck, saved)
 	}
 }
