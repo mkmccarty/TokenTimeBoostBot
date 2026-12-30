@@ -294,14 +294,50 @@ func TestGetContractEstimateString(t *testing.T) {
 		t.Errorf("expected GG scoring CS:130000 when both are true, got: %s", resBoth)
 	}
 
-	// Contract modifier separator check
+	// Contract modifier separator check (fallback emojis when custom emojis are absent)
 	modContract := ei.EggIncContractsAll["test-contract"]
 	modContract.ModifierSR = 1.25
 	modContract.ModifierELR = 0.8
+	modContract.ModifierResearchCost = 0.5
+	modContract.ModifierHabCost = 2.0
 	ei.EggIncContractsAll["test-contract-mod"] = modContract
 	resMod := GetContractEstimateString("test-contract-mod", false, false)
 	if !strings.Contains(resMod, " - 🛻 1.25x - 🥚 0.8x") {
 		t.Errorf("expected '-' separator before contract modifiers, got: %s", resMod)
+	}
+
+	// Contract modifier check with green (easier) and amber (harder) custom emojis
+	mockEmotes := map[string]ei.Emotes{
+		"mod_sr_green":            {Name: "mod_sr_green", ID: "9001"},
+		"mod_elr_amber":           {Name: "mod_elr_amber", ID: "9002"},
+		"mod_research_cost_green": {Name: "mod_research_cost_green", ID: "9003"},
+		"mod_hab_cost_amber":      {Name: "mod_hab_cost_amber", ID: "9004"},
+	}
+	origEmotes := make(map[string]ei.Emotes, len(mockEmotes))
+	hadEmotes := make(map[string]bool, len(mockEmotes))
+	for k, v := range mockEmotes {
+		origEmotes[k], hadEmotes[k] = ei.EmoteMap[k]
+		ei.EmoteMap[k] = v
+	}
+	t.Cleanup(func() {
+		for k := range mockEmotes {
+			if hadEmotes[k] {
+				ei.EmoteMap[k] = origEmotes[k]
+			} else {
+				delete(ei.EmoteMap, k)
+			}
+		}
+	})
+	resModCustom := GetContractEstimateString("test-contract-mod", false, false)
+	for _, want := range []string{
+		"<:mod_sr_green:9001> 1.25x",
+		"<:mod_elr_amber:9002> 0.8x",
+		"<:mod_research_cost_green:9003> 0.5x",
+		"<:mod_hab_cost_amber:9004> 2x",
+	} {
+		if !strings.Contains(resModCustom, want) {
+			t.Errorf("expected %q in custom modifier output, got: %s", want, resModCustom)
+		}
 	}
 }
 
