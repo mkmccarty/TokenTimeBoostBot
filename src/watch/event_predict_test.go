@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"sync"
 	"testing"
 	"time"
 
@@ -514,20 +515,57 @@ func TestBacktestEventPredictor(t *testing.T) {
 		{"GapPriorWeight 6.0", higherPrior},
 	}
 
-	// 0) Full 1-year rolling benchmark (before held-out 4w)
 	yrStart := latestDay - 392
 	yrEnd := latestDay - 28
+	devStart := latestDay - 209
+	devEnd := latestDay - 28
+	hoStart := latestDay - 27
+	hoEnd := latestDay
+
+	frozenVariants := []variant{
+		{"Baseline (frozen T-28)", base},
+		{"Exp180+M15 (frozen T-28)", combo180},
+		{"Exp240+M15 (frozen T-28)", combo240},
+	}
+
+	// Run all independent backtest evaluations in parallel, then log in deterministic order.
+	yrResults := make([]backtestSummary, len(variants))
+	devResults := make([]backtestSummary, len(variants))
+	hoResults := make([]backtestSummary, len(variants))
+	frozenResults := make([]backtestSummary, len(frozenVariants))
+	var b90 backtestSummary
+
+	var wg sync.WaitGroup
+	run := func(dst *backtestSummary, startDay, endDay int, mode string, cfg PredictConfig) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			*dst = evaluateBacktest(history, startDay, endDay, mode, cfg)
+		}()
+	}
+
+	for i, v := range variants {
+		run(&yrResults[i], yrStart, yrEnd, "rolling", v.cfg)
+		run(&devResults[i], devStart, devEnd, "rolling", v.cfg)
+		run(&hoResults[i], hoStart, hoEnd, "rolling", v.cfg)
+	}
+	run(&b90, latestDay-89, latestDay, "rolling", base)
+	for i, v := range frozenVariants {
+		run(&frozenResults[i], hoStart, hoEnd, "frozen", v.cfg)
+	}
+	wg.Wait()
+
+	// 0) Full 1-year rolling benchmark (before held-out 4w)
 	t.Logf("\n=== 1-YEAR DEV WALK-FORWARD (%s to %s, 365d) ===",
 		dayNumberToUTC(yrStart).Format("2006-01-02"), dayNumberToUTC(yrEnd).Format("2006-01-02"))
-	for _, v := range variants {
-		s := evaluateBacktest(history, yrStart, yrEnd, "rolling", v.cfg)
+	for i, v := range variants {
+		s := yrResults[i]
 		t.Logf("  %-28s | Overall Brier=%5.2f LL=%.3f T1=%4.1f%% T3=%4.1f%% (n=%d) | NU=%5.2f U=%5.2f Cap=%5.2f",
 			v.name, s.overall.brier, s.overall.logLoss, s.overall.top1, s.overall.top3, s.overall.count,
 			s.nonUltra.brier, s.ultra.brier, s.capacity.brier)
 	}
 
 	// 1) 90-day rolling benchmark (matches Egg Event Lab's public 90d window)
-	b90 := evaluateBacktest(history, latestDay-89, latestDay, "rolling", base)
 	t.Logf("\n=== BASELINE 90-DAY ROLLING (%s to %s) ===",
 		dayNumberToUTC(latestDay-89).Format("2006-01-02"), dayNumberToUTC(latestDay).Format("2006-01-02"))
 	t.Logf("  Overall:  Brier=%.2f  LogLoss=%.3f  Top1=%.1f%%  Top3=%.1f%%  (n=%d)",
@@ -540,24 +578,20 @@ func TestBacktestEventPredictor(t *testing.T) {
 		b90.capacity.brier, b90.capacity.logLoss, b90.capacity.count)
 
 	// 2) Development window: days [latest-209 .. latest-28] (182 days before the last 4 weeks)
-	devStart := latestDay - 209
-	devEnd := latestDay - 28
 	t.Logf("\n=== DEV WALK-FORWARD (%s to %s, 182d) ===",
 		dayNumberToUTC(devStart).Format("2006-01-02"), dayNumberToUTC(devEnd).Format("2006-01-02"))
-	for _, v := range variants {
-		s := evaluateBacktest(history, devStart, devEnd, "rolling", v.cfg)
+	for i, v := range variants {
+		s := devResults[i]
 		t.Logf("  %-28s | Overall Brier=%5.2f LL=%.3f T1=%4.1f%% T3=%4.1f%% (n=%d) | NU=%5.2f U=%5.2f Cap=%5.2f",
 			v.name, s.overall.brier, s.overall.logLoss, s.overall.top1, s.overall.top3, s.overall.count,
 			s.nonUltra.brier, s.ultra.brier, s.capacity.brier)
 	}
 
 	// 3) Held-out last 4 weeks: both rolling 1-day-ahead AND frozen 28-day-ahead from T-28
-	hoStart := latestDay - 27
-	hoEnd := latestDay
 	t.Logf("\n=== HELD-OUT LAST 4 WEEKS (%s to %s) - ROLLING 1-DAY ===",
 		dayNumberToUTC(hoStart).Format("2006-01-02"), dayNumberToUTC(hoEnd).Format("2006-01-02"))
-	for _, v := range variants {
-		s := evaluateBacktest(history, hoStart, hoEnd, "rolling", v.cfg)
+	for i, v := range variants {
+		s := hoResults[i]
 		t.Logf("  %-28s | Overall Brier=%5.2f LL=%.3f T1=%4.1f%% T3=%4.1f%% (n=%d) | NU=%5.2f U=%5.2f Cap=%5.2f",
 			v.name, s.overall.brier, s.overall.logLoss, s.overall.top1, s.overall.top3, s.overall.count,
 			s.nonUltra.brier, s.ultra.brier, s.capacity.brier)
@@ -565,12 +599,8 @@ func TestBacktestEventPredictor(t *testing.T) {
 
 	t.Logf("\n=== HELD-OUT LAST 4 WEEKS (%s to %s) - FROZEN AT T-28 ===",
 		dayNumberToUTC(hoStart).Format("2006-01-02"), dayNumberToUTC(hoEnd).Format("2006-01-02"))
-	for _, v := range []variant{
-		{"Baseline (frozen T-28)", base},
-		{"Exp180+M15 (frozen T-28)", combo180},
-		{"Exp240+M15 (frozen T-28)", combo240},
-	} {
-		sFrozen := evaluateBacktest(history, hoStart, hoEnd, "frozen", v.cfg)
+	for i, v := range frozenVariants {
+		sFrozen := frozenResults[i]
 		t.Logf("  %-28s | Overall Brier=%5.2f LL=%.3f T1=%4.1f%% T3=%4.1f%% (n=%d) | NU=%5.2f U=%5.2f Cap=%5.2f",
 			v.name, sFrozen.overall.brier, sFrozen.overall.logLoss, sFrozen.overall.top1, sFrozen.overall.top3, sFrozen.overall.count,
 			sFrozen.nonUltra.brier, sFrozen.ultra.brier, sFrozen.capacity.brier)
