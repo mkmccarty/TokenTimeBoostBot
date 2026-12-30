@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -556,52 +557,78 @@ func TestGraphRegistryAutocompleteServerIsolationAndAllRenders(t *testing.T) {
 		t.Fatalf("DM autocomplete = %d, want 16 global views", len(acDM.LastChoices))
 	}
 
-	// 4. Render & decode every one of the 32 specs (and write preview PNGs if requested)
+	// 4. Render & decode specs in parallel (representative subset in -short mode; all 32 otherwise)
 	previewDir := os.Getenv("GRAPH_PREVIEW_DIR")
-	for _, spec := range registry {
-		gID := ""
-		gName := ""
-		if spec.ServerOnly {
-			gID = testGuildAlpha
-			gName = "🥚 Alpha Egg Co-op 🚀"
+	specsToRender := registry
+	if testing.Short() && previewDir == "" {
+		specsToRender = []graphSpec{byID[graphIDMonthlySpeed], byID[graphIDServerMonthlySpeed]}
+	}
+	if previewDir != "" {
+		if err := os.MkdirAll(previewDir, 0755); err != nil {
+			t.Fatalf("mkdir previewDir: %v", err)
 		}
-		components, files, err := buildGraphMessagePayload(spec, gID, gName)
-		if err != nil {
-			t.Fatalf("buildGraphMessagePayload(%s): %v", spec.ID, err)
-		}
-		if len(components) != 3 {
-			t.Errorf("spec %s: len(components) = %d, want 3", spec.ID, len(components))
-		}
-		// Verify SelectMenu never exceeds 25 options (should be exactly 16)
-		if row, ok := components[1].(dc.ActionRow); ok && len(row.Components) == 1 {
-			if menu, ok := row.Components[0].(dc.SelectMenu); ok {
-				if len(menu.Options) != 16 {
-					t.Errorf("spec %s: len(menu.Options) = %d, want 16", spec.ID, len(menu.Options))
+	}
+	renderErrs := make([]error, len(specsToRender))
+	var wg sync.WaitGroup
+	for i, spec := range specsToRender {
+		wg.Add(1)
+		go func(idx int, spec graphSpec) {
+			defer wg.Done()
+			gID := ""
+			gName := ""
+			if spec.ServerOnly {
+				gID = testGuildAlpha
+				gName = "🥚 Alpha Egg Co-op 🚀"
+			}
+			components, files, err := buildGraphMessagePayload(spec, gID, gName)
+			if err != nil {
+				renderErrs[idx] = fmt.Errorf("buildGraphMessagePayload(%s): %w", spec.ID, err)
+				return
+			}
+			if len(components) != 3 {
+				renderErrs[idx] = fmt.Errorf("spec %s: len(components) = %d, want 3", spec.ID, len(components))
+				return
+			}
+			// Verify SelectMenu never exceeds 25 options (should be exactly 16)
+			if row, ok := components[1].(dc.ActionRow); ok && len(row.Components) == 1 {
+				if menu, ok := row.Components[0].(dc.SelectMenu); ok {
+					if len(menu.Options) != 16 {
+						renderErrs[idx] = fmt.Errorf("spec %s: len(menu.Options) = %d, want 16", spec.ID, len(menu.Options))
+						return
+					}
 				}
 			}
-		}
-		if len(files) != 1 {
-			t.Fatalf("spec %s: len(files) = %d, want 1", spec.ID, len(files))
-		}
-		buf := new(bytes.Buffer)
-		if _, err := buf.ReadFrom(files[0].Reader); err != nil {
-			t.Fatalf("spec %s: reading file bytes: %v", spec.ID, err)
-		}
-		decoded, err := png.Decode(bytes.NewReader(buf.Bytes()))
+			if len(files) != 1 {
+				renderErrs[idx] = fmt.Errorf("spec %s: len(files) = %d, want 1", spec.ID, len(files))
+				return
+			}
+			buf := new(bytes.Buffer)
+			if _, err := buf.ReadFrom(files[0].Reader); err != nil {
+				renderErrs[idx] = fmt.Errorf("spec %s: reading file bytes: %w", spec.ID, err)
+				return
+			}
+			decoded, err := png.Decode(bytes.NewReader(buf.Bytes()))
+			if err != nil {
+				renderErrs[idx] = fmt.Errorf("spec %s: invalid PNG: %w", spec.ID, err)
+				return
+			}
+			if decoded.Bounds().Dx() < 800 || decoded.Bounds().Dy() < 500 {
+				renderErrs[idx] = fmt.Errorf("spec %s: unexpected PNG dimensions %v", spec.ID, decoded.Bounds())
+				return
+			}
+			if previewDir != "" {
+				outFile := filepath.Join(previewDir, files[0].Name)
+				if err := os.WriteFile(outFile, buf.Bytes(), 0644); err != nil {
+					renderErrs[idx] = fmt.Errorf("write preview %s: %w", outFile, err)
+					return
+				}
+			}
+		}(i, spec)
+	}
+	wg.Wait()
+	for _, err := range renderErrs {
 		if err != nil {
-			t.Fatalf("spec %s: invalid PNG: %v", spec.ID, err)
-		}
-		if decoded.Bounds().Dx() < 800 || decoded.Bounds().Dy() < 500 {
-			t.Errorf("spec %s: unexpected PNG dimensions %v", spec.ID, decoded.Bounds())
-		}
-		if previewDir != "" {
-			if err := os.MkdirAll(previewDir, 0755); err != nil {
-				t.Fatalf("mkdir previewDir: %v", err)
-			}
-			outFile := filepath.Join(previewDir, files[0].Name)
-			if err := os.WriteFile(outFile, buf.Bytes(), 0644); err != nil {
-				t.Fatalf("write preview %s: %v", outFile, err)
-			}
+			t.Fatal(err)
 		}
 	}
 
