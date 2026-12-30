@@ -238,6 +238,15 @@ func runCsEstimate(e *dc.CommandEvent, p csEstimateParams) {
 		return
 	}
 
+	targetContract := contract
+	if targetContract == nil {
+		targetContract = FindContractByIDs(e.ChannelID(), contractID, coopID)
+	}
+	if targetContract != nil && targetContract.EstimatedDurationValid && !targetContract.EstimatedEndTime.IsZero() && e.Client() != nil {
+		targetContract.ThreadRenameFinalized = false
+		AutoUpdateThreadName(e.Client(), targetContract)
+	}
+
 	rows := buildProjectedScoreRows(contractScore)
 
 	// Phase 1: Render table without making archive fetches, send initial response with just estimates

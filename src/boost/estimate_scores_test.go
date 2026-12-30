@@ -311,3 +311,94 @@ func TestApplyEstimatedContractDuration(t *testing.T) {
 		}
 	})
 }
+
+func TestFormatEstimatedCompletionTime(t *testing.T) {
+	nyTime, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatalf("failed to load America/New_York: %v", err)
+	}
+	now := time.Date(2026, 11, 1, 12, 0, 0, 0, nyTime)
+
+	t.Run("within 24 hours uses time with seconds and EST/EDT", func(t *testing.T) {
+		end := now.Add(6*time.Hour + 30*time.Minute + 45*time.Second)
+		got := formatEstimatedCompletionTime(end, now)
+		want := end.In(nyTime).Format("3:04:05pm MST")
+		if got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	})
+
+	t.Run("more than 24 hours away uses month day and HH:MM:SS", func(t *testing.T) {
+		end := time.Date(2026, 11, 2, 15, 4, 5, 0, nyTime)
+		got := formatEstimatedCompletionTime(end, now)
+		want := "Nov 2 15:04:05"
+		if got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	})
+}
+
+func TestGenerateThreadName_EstimatedCompletionReplacesStartOffset(t *testing.T) {
+	nyTime, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatalf("failed to load America/New_York: %v", err)
+	}
+	plannedStart := time.Date(2026, 11, 1, 9, 0, 0, 0, nyTime)
+	estEnd := time.Now().Add(30 * time.Hour)
+	wantEst := formatEstimatedCompletionTime(estEnd, time.Now())
+
+	c := &Contract{
+		ContractID:             "test-contract",
+		CoopID:                 "test-coop",
+		CoopSize:               2,
+		State:                  ContractStateSignup,
+		PlannedStartTime:       plannedStart,
+		EstimatedDurationValid: true,
+		EstimatedEndTime:       estEnd,
+		Location:               []*LocationData{{GuildID: "guild1", ChannelID: "thread1"}},
+		Boosters: map[string]*Booster{
+			"u1": {UserID: "u1"},
+			"u2": {UserID: "u2"},
+		},
+	}
+
+	got := generateThreadName(c)
+	want := "test-coop " + wantEst
+	if got != want {
+		t.Errorf("generateThreadName() = %q, want %q", got, want)
+	}
+	if strings.Contains(got, "(FULL)") {
+		t.Errorf("expected (FULL) to be dropped when estimate is present, got %q", got)
+	}
+	if strings.Contains(got, plannedStart.In(nyTime).Format("3:04pm MST")) {
+		t.Errorf("expected planned start time to be replaced, got %q", got)
+	}
+}
+
+func TestGenerateThreadName_EstimatedCompletionWhenStarted(t *testing.T) {
+	estEnd := time.Now().Add(4 * time.Hour)
+	wantEst := formatEstimatedCompletionTime(estEnd, time.Now())
+
+	c := &Contract{
+		ContractID:             "test-contract",
+		CoopID:                 "test-coop",
+		CoopSize:               2,
+		State:                  ContractStateFastrun,
+		EstimatedDurationValid: true,
+		EstimatedEndTime:       estEnd,
+		Location:               []*LocationData{{GuildID: "guild1", ChannelID: "thread1"}},
+		Boosters: map[string]*Booster{
+			"u1": {UserID: "u1"},
+			"u2": {UserID: "u2"},
+		},
+	}
+
+	got := generateThreadName(c)
+	want := "test-coop " + wantEst
+	if got != want {
+		t.Errorf("generateThreadName() = %q, want %q", got, want)
+	}
+	if strings.Contains(got, "(FULL)") {
+		t.Errorf("expected (FULL) to be dropped when estimate is present, got %q", got)
+	}
+}
