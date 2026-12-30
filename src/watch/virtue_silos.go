@@ -290,6 +290,32 @@ func LoadVirtueSiloWatches(client dc.Client) {
 	}
 }
 
+func formatVirtueSiloAlert(accountLabel string, siloExpiry, lastSaved time.Time) string {
+	return fmt.Sprintf("%s Virtue farm silo alert%s\n**Silos empty:** <t:%d:R> (<t:%d:t>)\n**Last sync:** <t:%d:R> (<t:%d:t>)\nPlease check and sync your farm!",
+		ei.GetBotEmojiMarkdown("silo"), accountLabel,
+		siloExpiry.Unix(), siloExpiry.Unix(),
+		lastSaved.Unix(), lastSaved.Unix())
+}
+
+func virtueSiloAlertComponents(userID string) []dc.LayoutComponent {
+	return []dc.LayoutComponent{
+		dc.ActionRow{
+			Components: []dc.InteractiveComponent{
+				dc.Button{
+					Label:    "Sync",
+					Style:    dc.ButtonPrimary,
+					CustomID: fmt.Sprintf("watch-vsilos-sync#%s", userID),
+				},
+				dc.Button{
+					Label:    "Dismiss",
+					Style:    dc.ButtonDanger,
+					CustomID: "watch-dismiss",
+				},
+			},
+		},
+	}
+}
+
 func checkVirtueSiloWatch(userID string) {
 	virtueSiloMu.Lock()
 	client := virtueSiloClient
@@ -351,10 +377,9 @@ func checkVirtueSiloWatch(userID string) {
 		rec.LastNotifiedStepTime = lastStep
 		rec.LastNotifiedNotifyAt = notifyAtUnix
 		accountLabel := siloWatchAccountLabel(rec.UserID, rec.NotifyUserID, backup.GetUserName())
-		msgContent := fmt.Sprintf("%s Your virtue farm silos%s will run out <t:%d:R> (<t:%d:t>). Please check and sync your farm!",
-			ei.GetBotEmojiMarkdown("silo"), accountLabel, siloExpiry.Unix(), siloExpiry.Unix())
+		msgContent := formatVirtueSiloAlert(accountLabel, siloExpiry, lastSaved)
 
-		if err := sendWatchNotificationDM(client, rec.NotifyUserID, rec.ChannelID, msgContent); err != nil {
+		if err := sendWatchNotificationDMWithComponents(client, rec.NotifyUserID, rec.ChannelID, msgContent, virtueSiloAlertComponents(rec.UserID)); err != nil {
 			log.Printf("virtue silo watch notify error (user=%s): %v", rec.NotifyUserID, err)
 		}
 	}
@@ -430,6 +455,104 @@ func HandleVirtueSilosCancel(e *dc.ComponentEvent) {
 	})
 	_ = e.Update(dc.Message{
 		Components: kept,
+	})
+}
+
+// HandleVirtueSilosSync handles the Sync button on a virtue silo watch alert.
+func HandleVirtueSilosSync(client dc.Client, e *dc.ComponentEvent) {
+	parts := strings.Split(e.CustomID(), "#")
+	if len(parts) < 2 || parts[1] == "" {
+		return
+	}
+	targetUserID := parts[1]
+
+	rec := getVirtueSiloWatchForUser(targetUserID)
+	if rec != nil {
+		if e.UserID() != rec.NotifyUserID && e.UserID() != rec.UserID {
+			_ = e.Respond(dc.Message{
+				Ephemeral: true,
+				Content:   "Only the watched player can sync this alert.",
+			})
+			return
+		}
+	} else if e.UserID() != targetUserID {
+		_ = e.Respond(dc.Message{
+			Ephemeral: true,
+			Content:   "Only the watched player can sync this alert.",
+		})
+		return
+	}
+
+	if client != nil {
+		virtueSiloMu.Lock()
+		virtueSiloClient = client
+		virtueSiloMu.Unlock()
+	}
+
+	_ = e.DeferUpdate()
+
+	encryptedID := farmerstate.GetMiscSettingString(targetUserID, "encrypted_ei_id")
+	if encryptedID == "" {
+		_ = e.EditResponse(dc.Message{
+			Content:      fmt.Sprintf("%s Unable to sync: no linked Egg Inc ID found.", ei.GetBotEmojiMarkdown("silo")),
+			ComponentsV1: true,
+			Components:   watchDismissComponents(),
+		})
+		return
+	}
+
+	backup, _ := fetchVirtueBackup(encryptedID, targetUserID, true)
+	if backup == nil || len(backup.GetFarms()) == 0 {
+		_ = e.EditResponse(dc.Message{
+			Content:      fmt.Sprintf("%s Unable to fetch your farm backup right now. Please try again shortly.", ei.GetBotEmojiMarkdown("silo")),
+			ComponentsV1: true,
+			Components:   virtueSiloAlertComponents(targetUserID),
+		})
+		return
+	}
+
+	farm := backup.GetFarms()[0]
+	eggType := farm.GetEggType()
+	if eggType < ei.Egg_CURIOSITY || eggType > ei.Egg_KINDNESS {
+		removeVirtueSiloWatch(targetUserID)
+		_ = e.EditResponse(dc.Message{
+			Content:      fmt.Sprintf("%s You are no longer on a virtue farm; silo watch has been cleared.", ei.GetBotEmojiMarkdown("silo")),
+			ComponentsV1: true,
+			Components:   watchDismissComponents(),
+		})
+		return
+	}
+
+	silosOwned := ei.GetEffectiveSilos(backup, farm.GetSilosOwned())
+	siloMinutes := ei.GetSiloMinutes(silosOwned, backup.GetGame().GetEpicResearch())
+	lastSaved := time.Unix(int64(farm.GetLastStepTime()), 0)
+	siloExpiry := lastSaved.Add(time.Duration(siloMinutes) * time.Minute)
+
+	notifyUserID := targetUserID
+	if rec != nil {
+		notifyUserID = rec.NotifyUserID
+	}
+	accountLabel := siloWatchAccountLabel(targetUserID, notifyUserID, backup.GetUserName())
+	msgContent := formatVirtueSiloAlert(accountLabel, siloExpiry, lastSaved)
+
+	now := time.Now()
+	if rec != nil {
+		notifyAt, _, _ := calculateVirtueSiloNotifyAt(siloExpiry, rec.OffsetSeconds, rec.QuietHoursSet, rec.QuietStartTOD, rec.QuietEndTOD)
+		if now.Before(notifyAt) {
+			rec.NextCheckAt = notifyAt.Unix()
+			scheduleVirtueSiloTimer(*rec)
+			msgContent += fmt.Sprintf("\n\n✅ Synced! Watch updated to notify <t:%d:R> (<t:%d:t>).", notifyAt.Unix(), notifyAt.Unix())
+		} else {
+			msgContent += "\n\n🔄 Checked just now — no newer farm sync yet."
+		}
+	} else {
+		msgContent += "\n\n🔄 Checked just now."
+	}
+
+	_ = e.EditResponse(dc.Message{
+		Content:      msgContent,
+		ComponentsV1: true,
+		Components:   virtueSiloAlertComponents(targetUserID),
 	})
 }
 
