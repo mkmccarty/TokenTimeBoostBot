@@ -166,7 +166,7 @@ func HandleRenameThreadCommand(client dc.Client, e *dc.CommandEvent) {
 			fmt.Fprint(&builder, "$NAME, $N - The CoopID of the contract\n")
 			fmt.Fprint(&builder, "$COUNT, $C  - Signup count of the contract\n")
 			fmt.Fprint(&builder, "$STYLE, $S - The style of the contract\n")
-			fmt.Fprint(&builder, "$TIME, $T - The start time of the contract, If time not set will be TBD\n")
+			fmt.Fprint(&builder, "$TIME, $T - The start time of the contract (or estimated completion time if available), If time not set will be TBD\n")
 			fmt.Fprint(&builder, "\n")
 			fmt.Fprint(&builder, "clear - Clear the thread name and use the default\n")
 		} else if strings.HasPrefix(threadName, "clear") {
@@ -203,8 +203,21 @@ func isPredictedPastContract(c *Contract) bool {
 	return isPastContract(c.ContractID)
 }
 
+func formatEstimatedCompletionTime(endTime, now time.Time) string {
+	nyTime, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		nyTime = time.UTC
+	}
+	estTime := endTime.In(nyTime)
+	if endTime.Sub(now) > 24*time.Hour {
+		return estTime.Format("Jan 2 15:04:05")
+	}
+	return estTime.Format("3:04:05pm MST")
+}
+
 func generateThreadName(c *Contract) string {
 	var threadName = c.ThreadName
+	hasEstimate := c.EstimatedDurationValid && !c.EstimatedEndTime.IsZero()
 	threadStyleIcons := []string{"", "🟦 ", "🟩 ", "🟧 ", "🟥 "}
 	if threadName == "" {
 		threadName = "$N $C"
@@ -212,7 +225,7 @@ func generateThreadName(c *Contract) string {
 		if c.Location[0].GuildID == "1457709786597560515" {
 			threadName = "$ID/$N $C"
 		}
-		if !c.PlannedStartTime.IsZero() && c.State == ContractStateSignup {
+		if hasEstimate || (!c.PlannedStartTime.IsZero() && c.State == ContractStateSignup) {
 			threadName += " $T"
 		}
 	}
@@ -229,7 +242,11 @@ func generateThreadName(c *Contract) string {
 	}
 
 	if strings.Contains(threadName, "$TIME") || strings.Contains(threadName, "$T") {
-		if !c.PlannedStartTime.IsZero() && c.State == ContractStateSignup {
+		if hasEstimate {
+			formattedTime := formatEstimatedCompletionTime(c.EstimatedEndTime, time.Now())
+			threadName = strings.ReplaceAll(threadName, "$TIME", formattedTime)
+			threadName = strings.ReplaceAll(threadName, "$T", formattedTime)
+		} else if !c.PlannedStartTime.IsZero() && c.State == ContractStateSignup {
 			nyTime, err := time.LoadLocation("America/New_York")
 			if err == nil {
 				currentTime := c.PlannedStartTime.In(nyTime)
@@ -257,7 +274,7 @@ func generateThreadName(c *Contract) string {
 		if !c.PredictionSignup || isPredictedPastContract(c) {
 			if len(c.Boosters) != c.CoopSize {
 				statusStr = fmt.Sprintf("(%s%d/%d)", playStyleStr, len(c.Boosters), c.CoopSize)
-			} else {
+			} else if !hasEstimate {
 				statusStr = "(FULL)"
 			}
 		} else {
@@ -290,6 +307,9 @@ func generateThreadName(c *Contract) string {
 	tempName = strings.ReplaceAll(tempName, "$N", nReplacement)
 	tempName = strings.ReplaceAll(tempName, "$COUNT", statusStr)
 	tempName = strings.ReplaceAll(tempName, "$C", statusStr)
+	if statusStr == "" {
+		tempName = strings.Join(strings.Fields(tempName), " ")
+	}
 
 	fullLength := len(threadColor) + len(tempName)
 	if isPredictedPastContract(c) {
@@ -313,6 +333,9 @@ func generateThreadName(c *Contract) string {
 	threadName = strings.ReplaceAll(threadName, "$ID", idReplacement)
 	threadName = strings.ReplaceAll(threadName, "$COUNT", statusStr)
 	threadName = strings.ReplaceAll(threadName, "$C", statusStr)
+	if statusStr == "" {
+		threadName = strings.Join(strings.Fields(threadName), " ")
+	}
 
 	finalName := threadColor + threadName
 	if isPredictedPastContract(c) {
