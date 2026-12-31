@@ -614,6 +614,23 @@ func ContractReport(
 		return fmt.Errorf("%w: %v", ErrReportSendFailed, err)
 	}
 
+	if responseCoopID := strings.TrimSpace(coopStatus.GetCoopIdentifier()); responseCoopID != "" && strings.EqualFold(responseCoopID, coopID) {
+		if targetContract := FindContractByIDs(e.ChannelID(), contractID, responseCoopID); targetContract != nil {
+			targetContract.mutex.Lock()
+			updated := strings.EqualFold(targetContract.CoopID, responseCoopID)
+			if updated {
+				targetContract.EstimatedEndTime = time.Time{}
+				targetContract.EstimatedDurationValid = false
+				targetContract.ContractReportCompleted = true
+				targetContract.ThreadRenameFinalized = false
+			}
+			targetContract.mutex.Unlock()
+			if updated && e.Client() != nil {
+				AutoUpdateThreadName(e.Client(), targetContract)
+			}
+		}
+	}
+
 	return nil
 }
 

@@ -354,6 +354,7 @@ type Contract struct {
 	CompletionDuration        time.Duration
 	EstimatedEndTime          time.Time
 	EstimatedDurationValid    bool
+	ContractReportCompleted   bool
 	ThreadName                string
 	ThreadRenameTime          time.Time
 	ThreadRenameFinalized     bool
