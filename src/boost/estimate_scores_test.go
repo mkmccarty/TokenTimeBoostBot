@@ -402,3 +402,26 @@ func TestGenerateThreadName_EstimatedCompletionWhenStarted(t *testing.T) {
 		t.Errorf("expected (FULL) to be dropped when estimate is present, got %q", got)
 	}
 }
+
+func TestGenerateThreadName_ContractReportCompleted(t *testing.T) {
+	c := &Contract{
+		ContractID:              "test-contract",
+		CoopID:                  "test-coop",
+		CoopSize:                2,
+		State:                   ContractStateCompleted,
+		ContractReportCompleted: true,
+		EstimatedDurationValid:  false,
+		EstimatedEndTime:        time.Time{},
+		Location:                []*LocationData{{GuildID: "guild1", ChannelID: "thread1"}},
+		Boosters: map[string]*Booster{
+			"u1": {UserID: "u1"},
+			"u2": {UserID: "u2"},
+		},
+	}
+
+	got := generateThreadName(c)
+	want := "test-coop 🏁"
+	if got != want {
+		t.Errorf("generateThreadName() = %q, want %q", got, want)
+	}
+}

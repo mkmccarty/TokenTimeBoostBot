@@ -218,6 +218,7 @@ func formatEstimatedCompletionTime(endTime, now time.Time) string {
 func generateThreadName(c *Contract) string {
 	var threadName = c.ThreadName
 	hasEstimate := c.EstimatedDurationValid && !c.EstimatedEndTime.IsZero()
+	hasTimeSuffix := c.ContractReportCompleted || hasEstimate
 	threadStyleIcons := []string{"", "🟦 ", "🟩 ", "🟧 ", "🟥 "}
 	if threadName == "" {
 		threadName = "$N $C"
@@ -225,7 +226,7 @@ func generateThreadName(c *Contract) string {
 		if c.Location[0].GuildID == "1457709786597560515" {
 			threadName = "$ID/$N $C"
 		}
-		if hasEstimate || (!c.PlannedStartTime.IsZero() && c.State == ContractStateSignup) {
+		if hasTimeSuffix || (!c.PlannedStartTime.IsZero() && c.State == ContractStateSignup) {
 			threadName += " $T"
 		}
 	}
@@ -242,7 +243,10 @@ func generateThreadName(c *Contract) string {
 	}
 
 	if strings.Contains(threadName, "$TIME") || strings.Contains(threadName, "$T") {
-		if hasEstimate {
+		if c.ContractReportCompleted {
+			threadName = strings.ReplaceAll(threadName, "$TIME", "🏁")
+			threadName = strings.ReplaceAll(threadName, "$T", "🏁")
+		} else if hasEstimate {
 			formattedTime := formatEstimatedCompletionTime(c.EstimatedEndTime, time.Now())
 			threadName = strings.ReplaceAll(threadName, "$TIME", formattedTime)
 			threadName = strings.ReplaceAll(threadName, "$T", formattedTime)
@@ -274,7 +278,7 @@ func generateThreadName(c *Contract) string {
 		if !c.PredictionSignup || isPredictedPastContract(c) {
 			if len(c.Boosters) != c.CoopSize {
 				statusStr = fmt.Sprintf("(%s%d/%d)", playStyleStr, len(c.Boosters), c.CoopSize)
-			} else if !hasEstimate {
+			} else if !hasTimeSuffix {
 				statusStr = "(FULL)"
 			}
 		} else {
