@@ -734,12 +734,8 @@ func AddContractMember(client dc.Client, guildID string, channelID string, opera
 			return errors.New(errorNoFarmer)
 		}
 
-		if !isUserInGuild(client, guildID, userID) {
-			return errors.New(errorNoFarmer)
-		}
-
 		var u, err = client.User(userID)
-		if err != nil {
+		if err != nil || u == nil {
 			return errors.New(errorNoFarmer)
 		}
 		if u.Bot {
@@ -766,36 +762,38 @@ func AddContractMember(client dc.Client, guildID string, channelID string, opera
 		idx := slices.Index(contract.Order, guest)
 		if idx != -1 {
 			b := contract.Boosters[guest]
-			wantedTokens := farmerstate.GetTokens(b.UserID)
-			if contract.State != ContractStateSignup {
-				if contract.Style&ContractFlag4Tokens != 0 {
-					wantedTokens = 4
-				} else if contract.Style&ContractFlag6Tokens != 0 {
-					wantedTokens = 6
-				} else if contract.Style&ContractFlag8Tokens != 0 {
-					wantedTokens = 8
-				} else if contract.Style&ContractFlagThresholdTokens != 0 {
-					x := contract.ThresholdTokensX
-					y := contract.ThresholdTokensY
-					a := contract.ThresholdTokensA
-					if x == 0 && y == 0 && a == 0 {
-						x = 4
-						y = 5
-						a = 70
-					}
-					if b.TECount >= a {
-						wantedTokens = x
-					} else {
-						wantedTokens = y
+			if b != nil {
+				wantedTokens := farmerstate.GetTokens(b.UserID)
+				if contract.State != ContractStateSignup {
+					if contract.Style&ContractFlag4Tokens != 0 {
+						wantedTokens = 4
+					} else if contract.Style&ContractFlag6Tokens != 0 {
+						wantedTokens = 6
+					} else if contract.Style&ContractFlag8Tokens != 0 {
+						wantedTokens = 8
+					} else if contract.Style&ContractFlagThresholdTokens != 0 {
+						x := contract.ThresholdTokensX
+						y := contract.ThresholdTokensY
+						a := contract.ThresholdTokensA
+						if x == 0 && y == 0 && a == 0 {
+							x = 4
+							y = 5
+							a = 70
+						}
+						if b.TECount >= a {
+							wantedTokens = x
+						} else {
+							wantedTokens = y
+						}
 					}
 				}
-			}
 
-			if b.TokensWanted != wantedTokens {
-				b.TokensWanted = wantedTokens
-				return fmt.Errorf("token count for **%s** adjusted to %d. This will show on the next contract refresh", guest, wantedTokens)
+				if b.TokensWanted != wantedTokens {
+					b.TokensWanted = wantedTokens
+					return fmt.Errorf("token count for **%s** adjusted to %d. This will show on the next contract refresh", guest, wantedTokens)
+				}
+				return errors.New(errorUserInContract)
 			}
-			return errors.New(errorUserInContract)
 		}
 
 		previousBoosters := len(contract.Boosters)
@@ -954,6 +952,12 @@ func contractLinkedGroup(contract *Contract, userID string) (string, []string) {
 
 // AddFarmerToContract adds a farmer to a contract
 func AddFarmerToContract(client dc.Client, contract *Contract, guildID string, channelID string, userID string, order int, progenitor bool, alreadyBoosted bool) (*Booster, error) {
+	if contract == nil {
+		return nil, errors.New(errorNoContract)
+	}
+	if contract.Boosters == nil {
+		contract.Boosters = make(map[string]*Booster)
+	}
 	log.Println("AddFarmerToContract", "GuildID: ", guildID, "ChannelID: ", channelID, "UserID: ", userID, "Order: ", order)
 
 	// Add farmers to booster list if the coop isn't full, otherwise add to waitlist
@@ -979,7 +983,7 @@ func AddFarmerToContract(client dc.Client, contract *Contract, guildID string, c
 		b.IHRRate = DefaultLeggyIHR
 
 		var user, err = client.User(userID)
-		if err != nil {
+		if err != nil || user == nil {
 			b.GlobalName = userID
 			b.Name = userID
 			b.Nick = userID
@@ -990,7 +994,7 @@ func AddFarmerToContract(client dc.Client, contract *Contract, guildID string, c
 			b.UserName = user.Username
 			b.Mention = user.Mention()
 			gm, memberColor, errGM := client.GuildMemberWithColor(guildID, userID, channelID)
-			if errGM == nil {
+			if errGM == nil && gm != nil {
 				if gm.Nick != "" {
 					b.Name = gm.Nick
 					b.Nick = gm.Nick
@@ -1025,14 +1029,14 @@ func AddFarmerToContract(client dc.Client, contract *Contract, guildID string, c
 		b.GuildID = guildID
 		// Get Guild Name
 		g, errG := client.Guild(guildID)
-		if errG != nil {
+		if errG != nil || g == nil {
 			b.GuildName = "Unknown"
 		} else {
 			b.GuildName = g.Name
 		}
 		// Get Channel Name
 		ch, errCh := client.Channel(channelID)
-		if errCh != nil {
+		if errCh != nil || ch == nil {
 			b.ChannelName = "Unknown"
 		} else {
 			b.ChannelName = ch.Name
@@ -1218,7 +1222,9 @@ func AddFarmerToContract(client dc.Client, contract *Contract, guildID string, c
 
 		// If the BoostBot is the creator, the first person joining becomes
 		// the coordinator
-		if contract.CreatorID[0] == config.DiscordAppID {
+		if len(contract.CreatorID) == 0 {
+			contract.CreatorID = []string{userID}
+		} else if contract.CreatorID[0] == config.DiscordAppID {
 			contract.CreatorID[0] = userID
 		}
 
@@ -1653,21 +1659,40 @@ func resolveContractUserID(client dc.Client, c *Contract, callerID string) strin
 
 // UserInContract will return true if the user is in the contract, also checks for any discrepancies between Boosters and Order and resolves them
 func UserInContract(c *Contract, u string) bool {
-	if c != nil {
+	if c == nil {
+		return false
+	}
 
-		if len(c.Boosters) != len(c.Order) {
-			// Exists in Boosters/Order but not in other
-			for k := range c.Boosters {
-				if !slices.Contains(c.Order, k) {
-					c.Order = append(c.Order, k)
-				}
+	c.mutex.Lock()
+	defer c.mutex.Unlock()
+	return userInContractLocked(c, u)
+}
+
+func userInContractLocked(c *Contract, u string) bool {
+	if c == nil {
+		return false
+	}
+
+	if len(c.Boosters) != len(c.Order) {
+		// Prune stale Order entries whose Booster is nil
+		filtered := c.Order[:0]
+		for _, id := range c.Order {
+			if c.Boosters[id] != nil {
+				filtered = append(filtered, id)
 			}
 		}
-
-		for _, el := range c.Order {
-			if el == u && c.Boosters[u] != nil {
-				return true
+		c.Order = filtered
+		// Add any Boosters entries missing from Order
+		for k, b := range c.Boosters {
+			if b != nil && !slices.Contains(c.Order, k) {
+				c.Order = append(c.Order, k)
 			}
+		}
+	}
+
+	for _, el := range c.Order {
+		if el == u && c.Boosters[u] != nil {
+			return true
 		}
 	}
 	return false
@@ -1698,7 +1723,11 @@ func findNextBooster(contract *Contract) int {
 
 func findNextBoosterAfterUser(contract *Contract, userID string) int {
 	for i := 0; i < len(contract.Order); i++ {
-		if contract.Boosters[contract.Order[i]].BoostState == BoostStateUnboosted && contract.Order[i] != userID {
+		booster := contract.Boosters[contract.Order[i]]
+		if booster == nil {
+			continue
+		}
+		if booster.BoostState == BoostStateUnboosted && contract.Order[i] != userID {
 			return i
 		}
 	}
@@ -1739,13 +1768,16 @@ func JoinContract(client dc.Client, guildID string, channelID string, userID str
 	}
 
 	if bell {
-		u, _ := client.CreateUserChannel(userID)
-		var str = fmt.Sprintf("Boost notifications will be sent for %s/%s.", contract.ContractID, contract.CoopID)
-		_, err := client.SendMessage(u.ID, dc.Message{Content: str})
-		if err != nil {
-			log.Println("Error sending DM to user: ", err)
+		u, err := client.CreateUserChannel(userID)
+		if err != nil || u == nil {
+			log.Println("Error creating DM channel for user: ", err)
+		} else {
+			var str = fmt.Sprintf("Boost notifications will be sent for %s/%s.", contract.ContractID, contract.CoopID)
+			_, err = client.SendMessage(u.ID, dc.Message{Content: str})
+			if err != nil {
+				log.Println("Error sending DM to user: ", err)
+			}
 		}
-
 	}
 
 	AutoUpdateThreadName(client, contract)
@@ -1884,6 +1916,9 @@ func RemoveFarmerByMention(client dc.Client, guildID string, channelID string, o
 		oldCreator := ""
 		if len(contract.CreatorID) > 0 {
 			oldCreator = contract.CreatorID[0]
+		} else {
+			contract.CreatorID = []string{config.DiscordAppID}
+			oldCreator = config.DiscordAppID
 		}
 
 		if userID == oldCreator {
@@ -1916,20 +1951,22 @@ func RemoveFarmerByMention(client dc.Client, guildID string, channelID string, o
 				} else {
 					nextID := findNextBoosterID(contract)
 					if nextID != "" {
-						contract.setCurrentBoosterByUserID(nextID)
-						contract.Boosters[nextID].BoostState = BoostStateTokenTime
-						contract.Boosters[nextID].StartTime = time.Now()
-						if nextID == contract.Banker.BoostingSinkUserID {
-							contract.Boosters[nextID].TokensReceived = 0 // reset these
+						if nextBooster := contract.Boosters[nextID]; nextBooster != nil {
+							contract.setCurrentBoosterByUserID(nextID)
+							nextBooster.BoostState = BoostStateTokenTime
+							nextBooster.StartTime = time.Now()
+							if nextID == contract.Banker.BoostingSinkUserID {
+								nextBooster.TokensReceived = 0 // reset these
+							}
+							if contract.BoostOrder == ContractOrderTVal {
+								reorderBoosters(contract)
+							}
+							contract.enforceOnlyOneTokenTimeBooster()
+							sendNextNotification(client, contract, true)
+							CheckAndPublishAMQPBoosterChange(contract, userID, boosterNick, "booster_remove")
+							// Returning here since we're actively boosting and will send a new message
+							return nil
 						}
-						if contract.BoostOrder == ContractOrderTVal {
-							reorderBoosters(contract)
-						}
-						contract.enforceOnlyOneTokenTimeBooster()
-						sendNextNotification(client, contract, true)
-						CheckAndPublishAMQPBoosterChange(contract, userID, boosterNick, "booster_remove")
-						// Returning here since we're actively boosting and will send a new message
-						return nil
 					}
 
 					contract.clearCurrentBooster()
@@ -2002,6 +2039,10 @@ func StartContractBoosting(client dc.Client, guildID string, channelID string, u
 		return errors.New("cannot start a predicted contract")
 	}
 
+	if len(contract.CreatorID) == 0 {
+		contract.CreatorID = []string{config.DiscordAppID}
+	}
+
 	if !creatorOfContract(client, contract, userID) && contract.CreatorID[0] != config.DiscordAppID {
 		//if contract.Style&ContractFlagCrt == 0 || contract.Banker.CrtSinkUserID != userID {
 		return errors.New(errorNotContractCreator)
@@ -2024,6 +2065,9 @@ func StartContractBoosting(client dc.Client, guildID string, channelID string, u
 
 	// Set tokens...
 	for i := range contract.Boosters {
+		if contract.Boosters[i] == nil {
+			continue
+		}
 		if contract.Style&ContractFlag4Tokens != 0 {
 			contract.Boosters[i].TokensWanted = 4
 		} else if contract.Style&ContractFlag6Tokens != 0 {
@@ -2142,24 +2186,28 @@ func UserBoost(client dc.Client, guildID string, channelID string, userID string
 	} else {
 		for i := range contract.Order {
 			if contract.Order[i] == userID {
-				if contract.Boosters[contract.Order[i]].BoostState == BoostStateBoosted {
+				b := contract.Boosters[contract.Order[i]]
+				if b == nil {
+					return errors.New(errorNoFarmer)
+				}
+				if b.BoostState == BoostStateBoosted {
 					return errors.New(errorAlreadyBoosted)
 				}
 				// Mark user as complete
 				// Taking start time from current booster start time
-				contract.Boosters[contract.Order[i]].BoostState = BoostStateBoosted
+				b.BoostState = BoostStateBoosted
 				// Unique insert into contract.BoostedOrder
 				contract.BoostedOrder = append(contract.BoostedOrder, contract.Order[i])
-				if contract.Boosters[contract.Order[i]].StartTime.IsZero() {
+				if b.StartTime.IsZero() {
 					// Taking start time from current booster start time
 					if active := contract.currentBooster(); active != nil {
-						contract.Boosters[contract.Order[i]].StartTime = active.StartTime
+						b.StartTime = active.StartTime
 					} else {
-						contract.Boosters[contract.Order[i]].StartTime = time.Now()
+						b.StartTime = time.Now()
 					}
 				}
-				contract.Boosters[contract.Order[i]].EndTime = time.Now()
-				contract.Boosters[contract.Order[i]].Duration = time.Since(contract.Boosters[contract.Order[i]].StartTime)
+				b.EndTime = time.Now()
+				b.Duration = time.Since(b.StartTime)
 				sendNextNotification(client, contract, false)
 				return nil
 			}
@@ -2384,7 +2432,7 @@ func SkipBooster(client dc.Client, guildID string, channelID string, userID stri
 		for i := range contract.Order {
 			if contract.Order[i] == userID {
 				selectedUser = i
-				if contract.Boosters[contract.Order[i]].BoostState == BoostStateBoosted {
+				if b := contract.Boosters[contract.Order[i]]; b != nil && b.BoostState == BoostStateBoosted {
 					return nil
 				}
 				break
@@ -2395,7 +2443,9 @@ func SkipBooster(client dc.Client, guildID string, channelID string, userID stri
 	}
 
 	if selectedUser == currentIdx {
-		contract.Boosters[contract.Order[currentIdx]].BoostState = BoostStateUnboosted
+		if cur := contract.Boosters[contract.Order[currentIdx]]; cur != nil {
+			cur.BoostState = BoostStateUnboosted
+		}
 		var skipped = contract.Order[currentIdx]
 
 		if boosterSwap {
@@ -2424,17 +2474,23 @@ func SkipBooster(client dc.Client, guildID string, channelID string, userID stri
 			changeContractState(contract, ContractStateWaiting)
 		} else {
 			contract.setCurrentBoosterByIndex(currentIdx)
-			contract.Boosters[contract.Order[currentIdx]].BoostState = BoostStateTokenTime
-			contract.Boosters[contract.Order[currentIdx]].StartTime = time.Now()
+			if cur := contract.Boosters[contract.Order[currentIdx]]; cur != nil {
+				cur.BoostState = BoostStateTokenTime
+				cur.StartTime = time.Now()
+			}
 		}
 	} else {
 		var skipped = contract.Order[selectedUser]
-		contract.Boosters[contract.Order[currentIdx]].BoostState = BoostStateUnboosted
+		if cur := contract.Boosters[contract.Order[currentIdx]]; cur != nil {
+			cur.BoostState = BoostStateUnboosted
+		}
 		contract.Order = removeIndex(contract.Order, selectedUser)
 		contract.Order = insert(contract.Order, currentIdx, skipped)
 		contract.setCurrentBoosterByIndex(currentIdx)
-		contract.Boosters[contract.Order[currentIdx]].BoostState = BoostStateTokenTime
-		contract.Boosters[contract.Order[currentIdx]].StartTime = time.Now()
+		if cur := contract.Boosters[contract.Order[currentIdx]]; cur != nil {
+			cur.BoostState = BoostStateTokenTime
+			cur.StartTime = time.Now()
+		}
 	}
 	contract.Order = removeDuplicates(contract.Order)
 	contract.OrderRevision++
@@ -2447,37 +2503,46 @@ func SkipBooster(client dc.Client, guildID string, channelID string, userID stri
 }
 
 func notifyBellBoosters(client dc.Client, contract *Contract) {
-	for i, b := range contract.Boosters {
-		if contract.Boosters[i].Ping {
-			u, _ := client.CreateUserChannel(b.UserID)
-			var str string
-			switch contract.State {
-			case ContractStateCompleted, ContractStateArchive:
-				t1 := contract.EndTime
-				t2 := contract.StartTime
-				duration := t1.Sub(t2)
-				str = fmt.Sprintf("%s: Contract Boosting Completed in %s ", b.ChannelName, duration.Round(time.Second))
-			case ContractStateWaiting:
-				t1 := time.Now()
-				t2 := contract.StartTime
-				duration := t1.Sub(t2)
-				str = fmt.Sprintf("%s: Boosting Completed in %s. Still %d spots in the contract. ", b.ChannelName, duration.Round(time.Second), contract.CoopSize-len(contract.Boosters))
-			default:
-				currentID := contract.currentBoosterID()
-				if currentID == "" {
-					continue
-				}
-				var name = contract.Boosters[currentID].Nick
-				var einame = farmerstate.GetEggIncName(currentID)
-				if einame != "" && einame != name {
-					name += " (" + einame + ")"
-				}
-				str = fmt.Sprintf("%s: Send Boost Tokens to %s", b.ChannelName, name)
+	for _, b := range contract.Boosters {
+		if b == nil || !b.Ping {
+			continue
+		}
+		u, err := client.CreateUserChannel(b.UserID)
+		if err != nil || u == nil {
+			log.Println("Error creating DM channel for user:", err)
+			continue
+		}
+		var str string
+		switch contract.State {
+		case ContractStateCompleted, ContractStateArchive:
+			t1 := contract.EndTime
+			t2 := contract.StartTime
+			duration := t1.Sub(t2)
+			str = fmt.Sprintf("%s: Contract Boosting Completed in %s ", b.ChannelName, duration.Round(time.Second))
+		case ContractStateWaiting:
+			t1 := time.Now()
+			t2 := contract.StartTime
+			duration := t1.Sub(t2)
+			str = fmt.Sprintf("%s: Boosting Completed in %s. Still %d spots in the contract. ", b.ChannelName, duration.Round(time.Second), contract.CoopSize-len(contract.Boosters))
+		default:
+			currentID := contract.currentBoosterID()
+			if currentID == "" {
+				continue
 			}
-			_, err := client.SendMessage(u.ID, dc.Message{Content: str})
-			if err != nil {
-				log.Println(err)
+			curBooster := contract.Boosters[currentID]
+			if curBooster == nil {
+				continue
 			}
+			var name = curBooster.Nick
+			var einame = farmerstate.GetEggIncName(currentID)
+			if einame != "" && einame != name {
+				name += " (" + einame + ")"
+			}
+			str = fmt.Sprintf("%s: Send Boost Tokens to %s", b.ChannelName, name)
+		}
+		_, err = client.SendMessage(u.ID, dc.Message{Content: str})
+		if err != nil {
+			log.Println(err)
 		}
 	}
 
@@ -2593,14 +2658,17 @@ func buildSignupIndexMap(contract *Contract, extraIDs ...string) map[string]int 
 }
 
 func boosterOutranks(order int, b, existing *Booster) bool {
+	if b == nil || existing == nil {
+		return false
+	}
 	switch order {
 	case ContractOrderSignup:
-		if b != nil && existing != nil && !b.Register.IsZero() && !existing.Register.IsZero() {
+		if !b.Register.IsZero() && !existing.Register.IsZero() {
 			return b.Register.Before(existing.Register)
 		}
 		return false
 	case ContractOrderReverse:
-		if b != nil && existing != nil && !b.Register.IsZero() && !existing.Register.IsZero() {
+		if !b.Register.IsZero() && !existing.Register.IsZero() {
 			return b.Register.After(existing.Register)
 		}
 		return false
@@ -2689,9 +2757,13 @@ func reorderBoosters(contract *Contract) {
 
 		var elrPairs []ELRPair
 		for _, el := range contract.Order {
+			b := contract.Boosters[el]
+			if b == nil {
+				continue
+			}
 			elrPairs = append(elrPairs, ELRPair{
 				Name: el,
-				ELR:  contract.Boosters[el].ArtifactSet.LayRate,
+				ELR:  b.ArtifactSet.LayRate,
 			})
 		}
 
@@ -2721,9 +2793,13 @@ func reorderBoosters(contract *Contract) {
 
 		var tokenPairs []TokenPair
 		for _, el := range contract.Order {
+			b := contract.Boosters[el]
+			if b == nil {
+				continue
+			}
 			tokenPairs = append(tokenPairs, TokenPair{
 				Name: el,
-				Ask:  contract.Boosters[el].TokensWanted,
+				Ask:  b.TokensWanted,
 			})
 		}
 
@@ -2839,8 +2915,10 @@ func reorderBoosters(contract *Contract) {
 
 		// These boosters are all dymanic, any of them could be the next booster
 		for _, pair := range tvalPairs {
-			contract.Boosters[pair.name].BoostState = BoostStateUnboosted
-			contract.Boosters[pair.name].StartTime = lastBoostTime
+			if b := contract.Boosters[pair.name]; b != nil {
+				b.BoostState = BoostStateUnboosted
+				b.StartTime = lastBoostTime
+			}
 			orderedNames = append(orderedNames, pair.name)
 		}
 		if contract.Banker.SinkBoostPosition == SinkBoostLast {
@@ -2854,10 +2932,14 @@ func reorderBoosters(contract *Contract) {
 		contract.mutex.Unlock()
 
 	case ContractOrderTE, ContractOrderTEFuzzy:
-		pairs := make([]teOrderPair, len(contract.Order))
+		pairs := make([]teOrderPair, 0, len(contract.Order))
 
-		for i, name := range contract.Order {
-			baseTE := float64(max(contract.Boosters[name].TECount, 0))
+		for _, name := range contract.Order {
+			b := contract.Boosters[name]
+			if b == nil {
+				continue
+			}
+			baseTE := float64(max(b.TECount, 0))
 			sortTE := baseTE
 
 			if contract.BoostOrder == ContractOrderTEFuzzy {
@@ -2868,12 +2950,10 @@ func reorderBoosters(contract *Contract) {
 				// Maximum of 6% or sqrt of the TE count as a random bonus, can be negative or positive
 				randomOffset := (rand.Float64()*2 - 1) * randomBonusMax
 				sortTE = baseTE + randomOffset
-				if b := contract.Boosters[name]; b != nil {
-					b.FuzzyOffset = randomOffset
-				}
+				b.FuzzyOffset = randomOffset
 			}
 
-			pairs[i] = teOrderPair{name: name, te: sortTE}
+			pairs = append(pairs, teOrderPair{name: name, te: sortTE})
 		}
 
 		sort.SliceStable(pairs, func(i, j int) bool {
@@ -2888,9 +2968,11 @@ func reorderBoosters(contract *Contract) {
 			return signupRank[pairs[i].name] < signupRank[pairs[j].name]
 		})
 
+		orderedNames := make([]string, len(pairs))
 		for i := range pairs {
-			contract.Order[i] = pairs[i].name
+			orderedNames[i] = pairs[i].name
 		}
+		contract.Order = orderedNames
 
 	case ContractOrderIHR, ContractOrderIHRFuzzy:
 		type ihrOrderPair struct {
@@ -2901,10 +2983,13 @@ func reorderBoosters(contract *Contract) {
 			delivRate    float64
 			te           int
 		}
-		pairs := make([]ihrOrderPair, len(contract.Order))
+		pairs := make([]ihrOrderPair, 0, len(contract.Order))
 
-		for i, name := range contract.Order {
+		for _, name := range contract.Order {
 			b := contract.Boosters[name]
+			if b == nil {
+				continue
+			}
 			deflQ := getArtifactQualityScore(b, "Deflector")
 			delRate := getBoosterDeliveryRate(b)
 			baseIHR := b.IHRRate
@@ -2913,17 +2998,15 @@ func reorderBoosters(contract *Contract) {
 				randomBonusMax := baseIHR * 0.06 // 6%
 				randomOffset := (rand.Float64()*2 - 1) * randomBonusMax
 				sortIHR = baseIHR + randomOffset
-				if b != nil {
-					b.FuzzyOffset = randomOffset
-					if b.IHRCalcLog == "" {
-						b.IHRCalcLog = fmt.Sprintf("IHR Rate = %0.2f", baseIHR)
-					} else if idx := strings.Index(b.IHRCalcLog, ", Fuzzy ("); idx != -1 {
-						b.IHRCalcLog = b.IHRCalcLog[:idx]
-					}
-					b.IHRCalcLog = fmt.Sprintf("%s, Fuzzy (Max=%0.2f, Offset=%0.2f, Sorted=%0.2f)", b.IHRCalcLog, randomBonusMax, randomOffset, sortIHR)
+				b.FuzzyOffset = randomOffset
+				if b.IHRCalcLog == "" {
+					b.IHRCalcLog = fmt.Sprintf("IHR Rate = %0.2f", baseIHR)
+				} else if idx := strings.Index(b.IHRCalcLog, ", Fuzzy ("); idx != -1 {
+					b.IHRCalcLog = b.IHRCalcLog[:idx]
 				}
+				b.IHRCalcLog = fmt.Sprintf("%s, Fuzzy (Max=%0.2f, Offset=%0.2f, Sorted=%0.2f)", b.IHRCalcLog, randomBonusMax, randomOffset, sortIHR)
 			}
-			pairs[i] = ihrOrderPair{name: name, ihr: sortIHR, tokensWanted: b.TokensWanted, deflQual: deflQ, delivRate: delRate, te: b.TECount}
+			pairs = append(pairs, ihrOrderPair{name: name, ihr: sortIHR, tokensWanted: b.TokensWanted, deflQual: deflQ, delivRate: delRate, te: b.TECount})
 		}
 
 		sort.SliceStable(pairs, func(i, j int) bool {
@@ -2947,9 +3030,11 @@ func reorderBoosters(contract *Contract) {
 			return signupRank[pairs[i].name] < signupRank[pairs[j].name]
 		})
 
+		orderedNames := make([]string, len(pairs))
 		for i := range pairs {
-			contract.Order[i] = pairs[i].name
+			orderedNames[i] = pairs[i].name
 		}
+		contract.Order = orderedNames
 
 	case ContractOrderCustom:
 		contract.Order = sortCustomRemaining(contract, contract.Order, contract.CustomOrderLines, false)

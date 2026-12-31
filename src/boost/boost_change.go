@@ -198,8 +198,11 @@ func GetSlashLinkAlternateCommand(cmd string) *dc.Command {
 func extractUserID(client dc.Client, boosterName string) (string, error) {
 	if userID, isMention := parseMentionUserID(boosterName); isMention {
 		u, err := client.User(userID)
-		if err != nil {
-			return "", err
+		if err != nil || u == nil {
+			if err != nil {
+				return "", err
+			}
+			return "", errors.New(errorNoFarmer)
 		}
 		return u.ID, nil
 	}
@@ -253,11 +256,11 @@ func HandleChangeOneBoosterCommand(client dc.Client, e *dc.CommandEvent) {
 		}
 
 		// Is this booster in the contract?
-		if _, ok := contract.Boosters[boosterName]; !ok {
+		if b := contract.Boosters[boosterName]; b == nil {
 			str = "This farmer is not in the contract"
 		} else {
 			// If this booster has alread boosted then we can't move them
-			if contract.Boosters[boosterName].BoostState == BoostStateBoosted {
+			if b.BoostState == BoostStateBoosted {
 				str = "This farmer has already boosted, no need to move them."
 			} else if boosterName == contract.currentBoosterID() {
 				// If this is current booster, we need to reassign this to the next booster
@@ -283,14 +286,22 @@ func HandleChangeOneBoosterCommand(client dc.Client, e *dc.CommandEvent) {
 		if err != nil {
 			str += err.Error()
 		} else {
-			str += fmt.Sprintf("Moved %s to position %d.", contract.Boosters[boosterName].Mention, position)
+			movedMention := boosterName
+			if b := contract.Boosters[boosterName]; b != nil && b.Mention != "" {
+				movedMention = b.Mention
+			}
+			str += fmt.Sprintf("Moved %s to position %d.", movedMention, position)
 
 			if newBooster != "" && contract.State != ContractStateSignup {
 				err := ChangeCurrentBooster(client, e.GuildID(), e.ChannelID(), e.UserID(), newBooster, true)
 				if err != nil {
 					str += " " + strings.ToUpper(string(err.Error()[0])) + err.Error()[1:]
 				} else {
-					str += fmt.Sprintf(" Current booster changed to %s.", contract.Boosters[newBooster].Mention)
+					newMention := newBooster
+					if b := contract.Boosters[newBooster]; b != nil && b.Mention != "" {
+						newMention = b.Mention
+					}
+					str += fmt.Sprintf(" Current booster changed to %s.", newMention)
 				}
 			}
 		}
@@ -647,9 +658,14 @@ func ChangeCurrentBooster(client dc.Client, guildID string, channelID string, us
 		return errors.New("this booster not in contract")
 	}
 
-	switch contract.Boosters[newBoosterUserID].BoostState {
+	newBoosterObj := contract.Boosters[newBoosterUserID]
+	if newBoosterObj == nil {
+		return errors.New("this booster not in contract")
+	}
+
+	switch newBoosterObj.BoostState {
 	case BoostStateUnboosted:
-		contract.Boosters[newBoosterUserID].StartTime = time.Now()
+		newBoosterObj.StartTime = time.Now()
 		contract.setCurrentBoosterByUserID(newBoosterUserID)
 		contract.enforceOnlyOneTokenTimeBooster()
 	case BoostStateTokenTime:
@@ -773,7 +789,9 @@ func ChangeBoostOrder(client dc.Client, guildID string, channelID string, userID
 
 	summaryStr := fmt.Sprintf("Boost order changed to %s.", boostOrder)
 	if currentID := contract.currentBoosterID(); currentID != "" {
-		summaryStr += fmt.Sprintf(" Current booster is %s. ", contract.Boosters[currentID].Mention)
+		if b := contract.Boosters[currentID]; b != nil {
+			summaryStr += fmt.Sprintf(" Current booster is %s. ", b.Mention)
+		}
 	}
 
 	return summaryStr, nil
@@ -888,14 +906,14 @@ func HandleLinkAlternateCommand(client dc.Client, e *dc.CommandEvent) {
 			newAlt = strings.TrimSpace(opt)
 
 			altBooster := findContractAltBooster(contract, newAlt)
-			if altBooster == nil {
+			b := contract.Boosters[userID]
+			if altBooster == nil || b == nil {
 				str = "This farmer is not in the contract"
 			} else if altBooster.UserID == userID {
 				str = "You cannot link yourself as an alternate."
-			} else if contract.Boosters[userID].AltController == altBooster.UserID {
+			} else if b.AltController == altBooster.UserID {
 				str = "Cannot create a circular alternate link."
 			} else {
-				b := contract.Boosters[userID]
 				altID := altBooster.UserID
 				altDisplay := altBooster.Name
 				if altDisplay == "" {
