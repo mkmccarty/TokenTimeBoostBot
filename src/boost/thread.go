@@ -203,16 +203,21 @@ func isPredictedPastContract(c *Contract) bool {
 	return isPastContract(c.ContractID)
 }
 
-func formatEstimatedCompletionTime(endTime, now time.Time) string {
-	nyTime, err := time.LoadLocation("America/New_York")
+func formatEstimatedCompletionTime(endTime time.Time) string {
+	ptLoc, err := time.LoadLocation("America/Los_Angeles")
 	if err != nil {
-		nyTime = time.UTC
+		ptLoc = time.FixedZone("PST", -8*60*60)
 	}
-	estTime := endTime.In(nyTime)
-	if endTime.Sub(now) > 24*time.Hour {
-		return estTime.Format("Jan 2 15:04:05")
+	endPT := endTime.Round(time.Second).In(ptLoc)
+	secOfDay := endPT.Hour()*3600 + endPT.Minute()*60 + endPT.Second()
+	offsetSec := secOfDay - 9*3600
+	if offsetSec < 0 {
+		offsetSec += 24 * 3600
 	}
-	return estTime.Format("3:04:05pm MST")
+	hours := offsetSec / 3600
+	minutes := (offsetSec % 3600) / 60
+	seconds := offsetSec % 60
+	return fmt.Sprintf("T+%d:%02d:%02d", hours, minutes, seconds)
 }
 
 func generateThreadName(c *Contract) string {
@@ -247,7 +252,7 @@ func generateThreadName(c *Contract) string {
 			threadName = strings.ReplaceAll(threadName, "$TIME", "🏁")
 			threadName = strings.ReplaceAll(threadName, "$T", "🏁")
 		} else if hasEstimate {
-			formattedTime := formatEstimatedCompletionTime(c.EstimatedEndTime, time.Now())
+			formattedTime := formatEstimatedCompletionTime(c.EstimatedEndTime)
 			threadName = strings.ReplaceAll(threadName, "$TIME", formattedTime)
 			threadName = strings.ReplaceAll(threadName, "$T", formattedTime)
 		} else if !c.PlannedStartTime.IsZero() && c.State == ContractStateSignup {
