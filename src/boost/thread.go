@@ -43,7 +43,7 @@ func getBoosterMainControllers(b *Booster, channelIDs ...string) []string {
 }
 
 func userInOrControlsContract(contract *Contract, userID string, channelID string) bool {
-	if UserInContract(contract, userID) {
+	if userInContractLocked(contract, userID) {
 		return true
 	}
 	for _, b := range contract.Boosters {
