@@ -313,27 +313,57 @@ func TestApplyEstimatedContractDuration(t *testing.T) {
 }
 
 func TestFormatEstimatedCompletionTime(t *testing.T) {
-	nyTime, err := time.LoadLocation("America/New_York")
+	ptLoc, err := time.LoadLocation("America/Los_Angeles")
 	if err != nil {
-		t.Fatalf("failed to load America/New_York: %v", err)
+		t.Fatalf("failed to load America/Los_Angeles: %v", err)
 	}
-	now := time.Date(2026, 11, 1, 12, 0, 0, 0, nyTime)
 
-	t.Run("within 24 hours uses time with seconds and EST/EDT", func(t *testing.T) {
-		end := now.Add(6*time.Hour + 30*time.Minute + 45*time.Second)
-		got := formatEstimatedCompletionTime(end, now)
-		want := end.In(nyTime).Format("3:04:05pm MST")
-		if got != want {
-			t.Errorf("got %q, want %q", got, want)
+	t.Run("same day offset formats as T+H:MM:SS", func(t *testing.T) {
+		end := time.Date(2026, 11, 2, 15, 30, 45, 0, ptLoc)
+		got := formatEstimatedCompletionTime(end)
+		if got != "T+6:30:45" {
+			t.Errorf("got %q, want %q", got, "T+6:30:45")
 		}
 	})
 
-	t.Run("more than 24 hours away uses month day and HH:MM:SS", func(t *testing.T) {
-		end := time.Date(2026, 11, 2, 15, 4, 5, 0, nyTime)
-		got := formatEstimatedCompletionTime(end, now)
-		want := "Nov 2 15:04:05"
-		if got != want {
-			t.Errorf("got %q, want %q", got, want)
+	t.Run("before 9am PT wraps under 24 hours", func(t *testing.T) {
+		end := time.Date(2026, 11, 3, 8, 30, 15, 0, ptLoc)
+		got := formatEstimatedCompletionTime(end)
+		if got != "T+23:30:15" {
+			t.Errorf("got %q, want %q", got, "T+23:30:15")
+		}
+	})
+
+	t.Run("multi-day contract wraps hours under 24", func(t *testing.T) {
+		drop := time.Date(2026, 11, 2, 9, 0, 0, 0, ptLoc)
+		end := drop.Add(30*time.Hour + 4*time.Minute + 5*time.Second)
+		got := formatEstimatedCompletionTime(end)
+		if got != "T+6:04:05" {
+			t.Errorf("got %q, want %q", got, "T+6:04:05")
+		}
+	})
+
+	t.Run("fall back DST transition keeps 9am PT at T+0:00:00", func(t *testing.T) {
+		end := time.Date(2026, 11, 1, 9, 0, 0, 0, ptLoc)
+		got := formatEstimatedCompletionTime(end)
+		if got != "T+0:00:00" {
+			t.Errorf("got %q, want %q", got, "T+0:00:00")
+		}
+	})
+
+	t.Run("spring forward DST transition keeps 9am PT at T+0:00:00", func(t *testing.T) {
+		end := time.Date(2026, 3, 8, 9, 0, 0, 0, ptLoc)
+		got := formatEstimatedCompletionTime(end)
+		if got != "T+0:00:00" {
+			t.Errorf("got %q, want %q", got, "T+0:00:00")
+		}
+	})
+
+	t.Run("fall back DST morning before 9am stays under 24 hours", func(t *testing.T) {
+		end := time.Date(2026, 11, 1, 8, 30, 0, 0, ptLoc)
+		got := formatEstimatedCompletionTime(end)
+		if got != "T+23:30:00" {
+			t.Errorf("got %q, want %q", got, "T+23:30:00")
 		}
 	})
 }
@@ -343,15 +373,20 @@ func TestGenerateThreadName_EstimatedCompletionReplacesStartOffset(t *testing.T)
 	if err != nil {
 		t.Fatalf("failed to load America/New_York: %v", err)
 	}
+	ptLoc, err := time.LoadLocation("America/Los_Angeles")
+	if err != nil {
+		t.Fatalf("failed to load America/Los_Angeles: %v", err)
+	}
+	validFrom := time.Date(2026, 11, 1, 9, 0, 0, 0, ptLoc)
 	plannedStart := time.Date(2026, 11, 1, 9, 0, 0, 0, nyTime)
-	estEnd := time.Now().Add(30 * time.Hour)
-	wantEst := formatEstimatedCompletionTime(estEnd, time.Now())
+	estEnd := validFrom.Add(30*time.Hour + 5*time.Minute + 12*time.Second)
 
 	c := &Contract{
 		ContractID:             "test-contract",
 		CoopID:                 "test-coop",
 		CoopSize:               2,
 		State:                  ContractStateSignup,
+		ValidFrom:              validFrom,
 		PlannedStartTime:       plannedStart,
 		EstimatedDurationValid: true,
 		EstimatedEndTime:       estEnd,
@@ -363,7 +398,7 @@ func TestGenerateThreadName_EstimatedCompletionReplacesStartOffset(t *testing.T)
 	}
 
 	got := generateThreadName(c)
-	want := "test-coop " + wantEst
+	want := "test-coop T+6:05:12"
 	if got != want {
 		t.Errorf("generateThreadName() = %q, want %q", got, want)
 	}
@@ -376,14 +411,19 @@ func TestGenerateThreadName_EstimatedCompletionReplacesStartOffset(t *testing.T)
 }
 
 func TestGenerateThreadName_EstimatedCompletionWhenStarted(t *testing.T) {
-	estEnd := time.Now().Add(4 * time.Hour)
-	wantEst := formatEstimatedCompletionTime(estEnd, time.Now())
+	ptLoc, err := time.LoadLocation("America/Los_Angeles")
+	if err != nil {
+		t.Fatalf("failed to load America/Los_Angeles: %v", err)
+	}
+	validFrom := time.Date(2026, 11, 2, 9, 0, 0, 0, ptLoc)
+	estEnd := validFrom.Add(4*time.Hour + 15*time.Minute + 30*time.Second)
 
 	c := &Contract{
 		ContractID:             "test-contract",
 		CoopID:                 "test-coop",
 		CoopSize:               2,
 		State:                  ContractStateFastrun,
+		ValidFrom:              validFrom,
 		EstimatedDurationValid: true,
 		EstimatedEndTime:       estEnd,
 		Location:               []*LocationData{{GuildID: "guild1", ChannelID: "thread1"}},
@@ -394,7 +434,7 @@ func TestGenerateThreadName_EstimatedCompletionWhenStarted(t *testing.T) {
 	}
 
 	got := generateThreadName(c)
-	want := "test-coop " + wantEst
+	want := "test-coop T+4:15:30"
 	if got != want {
 		t.Errorf("generateThreadName() = %q, want %q", got, want)
 	}
