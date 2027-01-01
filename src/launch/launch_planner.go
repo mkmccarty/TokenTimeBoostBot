@@ -154,7 +154,7 @@ func HandleLaunchPlannerCommand(e *dc.CommandEvent) {
 		return
 	}
 
-	_ = e.Defer(true)
+	_ = e.Defer(false)
 
 	backup, _ := ei.GetFirstContactFromAPI(eggIncID, targetID, true)
 	if backup == nil {
@@ -211,7 +211,7 @@ func HandleLaunchPlannerModal(e *dc.ModalEvent, options dc.OptionValues, encrypt
 		farmerstate.SetMiscSettingString(targetID, "encrypted_ei_id", encryptedID)
 	}
 
-	_ = e.Defer(true)
+	_ = e.Defer(false)
 
 	backup, _ := ei.GetFirstContactFromAPI(eggIncID, targetID, okayToSave)
 	if backup == nil {
@@ -949,7 +949,7 @@ func buildPlannerDialog(targetID string, backup *ei.Backup, notice string) dc.Me
 
 	return dc.Message{
 		Components: components,
-		Ephemeral:  true,
+		Ephemeral:  false,
 	}
 }
 
