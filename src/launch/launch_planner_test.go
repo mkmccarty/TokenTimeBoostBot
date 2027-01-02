@@ -2,10 +2,12 @@ package launch
 
 import (
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/mkmccarty/TokenTimeBoostBot/src/dc"
+	"github.com/mkmccarty/TokenTimeBoostBot/src/dc/dctest"
 	"github.com/mkmccarty/TokenTimeBoostBot/src/ei"
 	"github.com/mkmccarty/TokenTimeBoostBot/src/farmerstate"
 )
@@ -1736,5 +1738,139 @@ func TestGetEnlightenmentTiers_RespectsUnlockedShips(t *testing.T) {
 	}
 	if len(tiers) != 2 {
 		t.Errorf("expected 2 unlocked enlightenment tiers (Voyegger, Defihent), got %d", len(tiers))
+	}
+}
+
+func TestStripLaunchPlannerInteractiveComponents(t *testing.T) {
+	msg := dc.Message{
+		Components: []dc.LayoutComponent{
+			dc.Container{
+				AccentColor: 0x2ECC71,
+				Components: []dc.ContainerSubComponent{
+					dc.TextDisplay{Content: "Header"},
+					dc.Separator{Divider: true, Spacing: dc.SeparatorSpacingSmall},
+					dc.TextDisplay{Content: "Body"},
+					dc.Separator{Divider: true, Spacing: dc.SeparatorSpacingSmall},
+					dc.ActionRow{Components: []dc.InteractiveComponent{
+						dc.SelectMenu{CustomID: "launch_planner#goal#userA"},
+					}},
+					dc.ActionRow{Components: []dc.InteractiveComponent{
+						dc.Button{Label: "Refresh Data", CustomID: "launch_planner#refresh#userA"},
+					}},
+				},
+			},
+		},
+	}
+
+	pruned := stripLaunchPlannerInteractiveComponents(msg)
+	if len(pruned.Components) != 1 {
+		t.Fatalf("expected 1 container, got %d", len(pruned.Components))
+	}
+	container, ok := pruned.Components[0].(dc.Container)
+	if !ok {
+		t.Fatalf("expected dc.Container, got %T", pruned.Components[0])
+	}
+	if container.AccentColor != 0x2ECC71 {
+		t.Errorf("expected accent color 0x2ECC71, got %x", container.AccentColor)
+	}
+	if len(container.Components) != 3 {
+		t.Fatalf("expected 3 subcomponents (header, internal separator, body), got %d", len(container.Components))
+	}
+	if td, ok := container.Components[0].(dc.TextDisplay); !ok || td.Content != "Header" {
+		t.Errorf("unexpected component[0]: %#v", container.Components[0])
+	}
+	if _, ok := container.Components[1].(dc.Separator); !ok {
+		t.Errorf("expected internal separator at component[1], got %T", container.Components[1])
+	}
+	if td, ok := container.Components[2].(dc.TextDisplay); !ok || td.Content != "Body" {
+		t.Errorf("unexpected component[2]: %#v", container.Components[2])
+	}
+}
+
+type recordingPruneClient struct {
+	*dctest.FakeClient
+	mu    sync.Mutex
+	edits []dc.Message
+}
+
+func (c *recordingPruneClient) EditMessage(channelID, messageID string, m dc.Message) (*dc.MessageRef, error) {
+	c.mu.Lock()
+	c.edits = append(c.edits, m)
+	c.mu.Unlock()
+	return &dc.MessageRef{ID: messageID, ChannelID: channelID}, nil
+}
+
+func (c *recordingPruneClient) edited() []dc.Message {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make([]dc.Message, len(c.edits))
+	copy(out, c.edits)
+	return out
+}
+
+func TestScheduleLaunchPlannerPrune_ResetsAndEditsLatest(t *testing.T) {
+	origTimeout := launchPlannerPruneTimeout
+	launchPlannerPruneTimeout = 40 * time.Millisecond
+	defer func() {
+		launchPlannerPruneTimeout = origTimeout
+	}()
+
+	fake := &recordingPruneClient{FakeClient: dctest.New()}
+	msg1 := dc.Message{
+		Components: []dc.LayoutComponent{
+			dc.Container{
+				Components: []dc.ContainerSubComponent{
+					dc.TextDisplay{Content: "Initial"},
+					dc.Separator{Divider: true},
+					dc.ActionRow{Components: []dc.InteractiveComponent{
+						dc.Button{Label: "Refresh", CustomID: "launch_planner#refresh#userA"},
+					}},
+				},
+			},
+		},
+	}
+	msg2 := dc.Message{
+		Components: []dc.LayoutComponent{
+			dc.Container{
+				Components: []dc.ContainerSubComponent{
+					dc.TextDisplay{Content: "Updated"},
+					dc.Separator{Divider: true},
+					dc.ActionRow{Components: []dc.InteractiveComponent{
+						dc.Button{Label: "Refresh", CustomID: "launch_planner#refresh#userA"},
+					}},
+				},
+			},
+		},
+	}
+
+	scheduleLaunchPlannerPrune(fake, "chan1", "msg1", msg1)
+	time.Sleep(15 * time.Millisecond)
+	scheduleLaunchPlannerPrune(fake, "chan1", "msg1", msg2)
+
+	// Wait for the reset timer to fire.
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for len(fake.edited()) == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	// Give a brief window to ensure the cancelled timer does not also fire.
+	time.Sleep(50 * time.Millisecond)
+
+	edits := fake.edited()
+	if len(edits) != 1 {
+		t.Fatalf("expected exactly 1 EditMessage call, got %d", len(edits))
+	}
+	edited := edits[0]
+	if len(edited.Components) != 1 {
+		t.Fatalf("expected 1 container in edited message, got %d", len(edited.Components))
+	}
+	container, ok := edited.Components[0].(dc.Container)
+	if !ok {
+		t.Fatalf("expected dc.Container, got %T", edited.Components[0])
+	}
+	if len(container.Components) != 1 {
+		t.Fatalf("expected 1 subcomponent after pruning, got %d", len(container.Components))
+	}
+	if td, ok := container.Components[0].(dc.TextDisplay); !ok || td.Content != "Updated" {
+		t.Errorf("expected latest content 'Updated', got %#v", container.Components[0])
 	}
 }
