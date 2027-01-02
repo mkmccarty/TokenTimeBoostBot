@@ -3,10 +3,12 @@ package launch
 import (
 	"encoding/base64"
 	"fmt"
+	"log"
 	"math"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mkmccarty/TokenTimeBoostBot/src/boost"
@@ -24,6 +26,93 @@ const (
 	GoalAllStars       = "all_stars"
 	GoalEnlightenment  = "enlightenment"
 )
+
+var (
+	launchPlannerPruneTimeout = 10 * time.Minute
+	launchPlannerPruneMu      sync.Mutex
+	launchPlannerPruneTimers  = make(map[string]*launchPlannerPruneEntry)
+)
+
+type launchPlannerPruneEntry struct {
+	timer *time.Timer
+	seq   uint64
+}
+
+func launchPlannerPruneKey(channelID, messageID string) string {
+	return channelID + ":" + messageID
+}
+
+// stripLaunchPlannerInteractiveComponents returns a copy of msg with interactive
+// ActionRow components (and any immediately preceding Separator) removed from
+// each Container.
+func stripLaunchPlannerInteractiveComponents(msg dc.Message) dc.Message {
+	if len(msg.Components) == 0 {
+		return msg
+	}
+	out := make([]dc.LayoutComponent, 0, len(msg.Components))
+	for _, comp := range msg.Components {
+		container, ok := comp.(dc.Container)
+		if !ok {
+			if _, isRow := comp.(dc.ActionRow); isRow {
+				continue
+			}
+			out = append(out, comp)
+			continue
+		}
+		subs := make([]dc.ContainerSubComponent, 0, len(container.Components))
+		for _, sub := range container.Components {
+			if _, isRow := sub.(dc.ActionRow); isRow {
+				continue
+			}
+			subs = append(subs, sub)
+		}
+		for len(subs) > 0 {
+			if _, isSep := subs[len(subs)-1].(dc.Separator); isSep {
+				subs = subs[:len(subs)-1]
+				continue
+			}
+			break
+		}
+		container.Components = subs
+		out = append(out, container)
+	}
+	msg.Components = out
+	return msg
+}
+
+// scheduleLaunchPlannerPrune schedules (or resets) a timer to strip interactive
+// components from the given /launch-planner message after launchPlannerPruneTimeout.
+func scheduleLaunchPlannerPrune(client dc.Client, channelID, messageID string, msg dc.Message) {
+	if client == nil || channelID == "" || messageID == "" {
+		return
+	}
+	key := launchPlannerPruneKey(channelID, messageID)
+	pruned := stripLaunchPlannerInteractiveComponents(msg)
+
+	launchPlannerPruneMu.Lock()
+	var seq uint64 = 1
+	if existing, ok := launchPlannerPruneTimers[key]; ok {
+		existing.timer.Stop()
+		seq = existing.seq + 1
+	}
+	entry := &launchPlannerPruneEntry{seq: seq}
+	entry.timer = time.AfterFunc(launchPlannerPruneTimeout, func() {
+		launchPlannerPruneMu.Lock()
+		cur, ok := launchPlannerPruneTimers[key]
+		if !ok || cur.seq != seq {
+			launchPlannerPruneMu.Unlock()
+			return
+		}
+		delete(launchPlannerPruneTimers, key)
+		launchPlannerPruneMu.Unlock()
+
+		if _, err := client.EditMessage(channelID, messageID, pruned); err != nil {
+			log.Printf("launch-planner: failed to prune components for %s/%s: %v", channelID, messageID, err)
+		}
+	})
+	launchPlannerPruneTimers[key] = entry
+	launchPlannerPruneMu.Unlock()
+}
 
 func init() {
 	boost.RegisterEggIDModalAction("launch_planner", func(e *dc.ModalEvent, options dc.OptionValues, encryptedID string, okayToSave bool) {
@@ -168,7 +257,9 @@ func HandleLaunchPlannerCommand(e *dc.CommandEvent) {
 	farmerstate.SetFarmerBackupDetails(targetID, backup)
 
 	msg := buildPlannerDialog(targetID, backup, notice)
-	_ = e.Followup(msg)
+	if ref, err := e.FollowupMessage(msg); err == nil && ref != nil {
+		scheduleLaunchPlannerPrune(e.Client(), ref.ChannelID, ref.ID, msg)
+	}
 }
 
 // HandleLaunchPlannerModal handles the modal submission when user supplies their Egg Inc ID.
@@ -224,7 +315,9 @@ func HandleLaunchPlannerModal(e *dc.ModalEvent, options dc.OptionValues, encrypt
 
 	farmerstate.SetFarmerBackupDetails(targetID, backup)
 	msg := buildPlannerDialog(targetID, backup, notice)
-	_ = e.Followup(msg)
+	if ref, err := e.FollowupMessage(msg); err == nil && ref != nil {
+		scheduleLaunchPlannerPrune(e.Client(), ref.ChannelID, ref.ID, msg)
+	}
 }
 
 // HandleLaunchPlannerComponent handles interactive select menu and button clicks.
@@ -310,7 +403,9 @@ func HandleLaunchPlannerComponent(e *dc.ComponentEvent) {
 	farmerstate.SetFarmerBackupDetails(targetID, backup)
 
 	msg := buildPlannerDialog(targetID, backup, "")
-	_ = e.EditResponse(msg)
+	if err := e.EditResponse(msg); err == nil {
+		scheduleLaunchPlannerPrune(e.Client(), e.ChannelID(), e.MessageID(), msg)
+	}
 }
 
 func launchPlannerText() string {
